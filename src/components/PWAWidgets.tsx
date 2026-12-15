@@ -1,0 +1,71 @@
+import React, { useState } from 'react';
+import { Download, WifiOff } from 'lucide-react';
+import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+
+export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  if (isInstalled) return null;
+
+  if (isInstallable) {
+    return (
+      <button
+        type="button"
+        onClick={() => void install()}
+        className="inline-flex items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold px-3 py-2 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+      >
+        <Download className="w-4 h-4 shrink-0" />
+        <span>{compact ? 'نصب' : 'نصب نسخه وب‌اپلیکیشن'}</span>
+      </button>
+    );
+  }
+
+  if (isIOS) {
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setShowIOSGuide(true)}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>نصب iOS</span>
+        </button>
+        {showIOSGuide && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">نصب یدکیمون در آیفون و آیپد</h3>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                ۱. دکمه <strong>Share</strong> را در نوار مرورگر Safari لمس کنید.
+                <br />
+                ۲. گزینه <strong>Add to Home Screen</strong> را انتخاب نمایید.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowIOSGuide(false)}
+                className="mt-4 w-full rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 py-2.5 text-sm font-semibold"
+              >
+                متوجه شدم
+              </button>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return null;
+};
+
+export const OfflineIndicator: React.FC = () => {
+  const isOnline = useOnlineStatus();
+  if (isOnline) return null;
+
+  return (
+    <div className="fixed bottom-20 lg:bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
+      <WifiOff className="w-4 h-4 shrink-0" />
+      <span>حالت آفلاین — نمایش داده‌های ذخیره‌شده محلی</span>
+    </div>
+  );
+};

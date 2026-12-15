@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#FFFFFF"/>
+  <!-- Upper magnifying brow -->
+  <path d="M118 190 C175 96 337 96 394 190" fill="none" stroke="#0B0B0D" stroke-width="26" stroke-linecap="round"/>
+  <!-- Left eye / lens -->
+  <circle cx="192" cy="248" r="56" fill="#FFFFFF" stroke="#0B0B0D" stroke-width="24"/>
+  <circle cx="182" cy="252" r="24" fill="#0B0B0D"/>
+  <circle cx="190" cy="242" r="7" fill="#FFFFFF"/>
+  <!-- Right magnifying glass lens -->
+  <circle cx="320" cy="248" r="56" fill="#FFFFFF" stroke="#0B0B0D" stroke-width="24"/>
+  <circle cx="310" cy="252" r="24" fill="#0B0B0D"/>
+  <circle cx="318" cy="242" r="7" fill="#FFFFFF"/>
+  <!-- Magnifying handle -->
+  <line x1="364" y1="292" x2="408" y2="338" stroke="#0B0B0D" stroke-width="28" stroke-linecap="round"/>
+  <!-- Amber smile crescent -->
+  <path d="M126 324 C185 404 327 404 386 324" fill="none" stroke="#F5820D" stroke-width="28" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,6 @@
+{
+  "name": "Yadakimoon | یدکیمون",
+  "description": "پلتفرم هوشمند شناسایی، جست‌وجو و تأمین قطعات و لوازم یدکی — اتصال مستقیم خریداران خصوصی و شرکتی به فروشندگان و واردکنندگان",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

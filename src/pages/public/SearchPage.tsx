@@ -1,0 +1,459 @@
+import React, { useMemo, useState } from 'react';
+import { ExternalLink, Filter, Globe, Search, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { PartImage } from '../../components/PartImage';
+import { getFirebaseAuthHeaders } from '../../lib/firebase';
+import { MobileBottomSheet } from '../../layouts/mobile/AndroidAppShell';
+import { formatRemainingTimeFa } from '../../modules/listings/expiry';
+import { filterAndRankListings, scorePartMatch } from '../../modules/parts/searchEngine';
+import { sanitizeExternalUrl } from '../../modules/validation/payloadGuards';
+import type { Category, DdgSearchResult, Listing, Part, PartCondition } from '../../types/domain';
+
+interface SearchPageProps {
+  isMobile: boolean;
+  initialQuery: string;
+  initialMode: 'INTERNAL' | 'DDG';
+  initialCategoryId?: string;
+  categories: Category[];
+  parts: Part[];
+  listings: Listing[];
+  onOpenPart: (part: Part) => void;
+  onOpenListing: (listing: Listing) => void;
+}
+
+export const SearchPage: React.FC<SearchPageProps> = ({
+  isMobile,
+  initialQuery,
+  initialMode,
+  initialCategoryId = '',
+  categories,
+  parts,
+  listings,
+  onOpenPart,
+  onOpenListing,
+}) => {
+  const [tab, setTab] = useState<'INTERNAL' | 'DDG'>(initialMode);
+  const [query, setQuery] = useState(initialQuery);
+  const [categoryId, setCategoryId] = useState(initialCategoryId);
+  const [brand, setBrand] = useState('');
+  const [city, setCity] = useState('');
+  const [condition, setCondition] = useState<PartCondition | ''>('');
+  const [sellerRole, setSellerRole] = useState<'SMALL_SELLER' | 'LARGE_SELLER' | ''>('');
+  const [inStockOnly, setInStockOnly] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'RELEVANCE' | 'NEWEST' | 'PRICE_ASC' | 'PRICE_DESC' | 'MOST_VIEWED'>('RELEVANCE');
+  const [mobileFilterSheet, setMobileFilterSheet] = useState(false);
+
+  // DuckDuckGo state
+  const [ddgLoading, setDdgLoading] = useState(false);
+  const [ddgResults, setDdgResults] = useState<DdgSearchResult[]>([]);
+  const [ddgFallbackUrl, setDdgFallbackUrl] = useState('');
+  const [ddgDisclaimer, setDdgDisclaimer] = useState('');
+  const [ddgError, setDdgError] = useState('');
+
+  const availableBrands = useMemo(
+    () => Array.from(new Set([...parts.map((p) => p.brand), ...listings.map((l) => l.brand)])).filter(Boolean),
+    [parts, listings],
+  );
+  const availableCities = useMemo(
+    () => Array.from(new Set(listings.map((l) => l.city))).filter(Boolean),
+    [listings],
+  );
+
+  const matchedParts = useMemo(() => {
+    const scored = parts
+      .filter((p) => !categoryId || p.categoryId === categoryId)
+      .filter((p) => !brand || p.brand === brand)
+      .map((p) => scorePartMatch(p, query))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s))
+      .sort((a, b) => b.score - a.score);
+    return scored;
+  }, [parts, query, categoryId, brand]);
+
+  const matchedListings = useMemo(
+    () =>
+      filterAndRankListings(listings, {
+        query,
+        categoryId,
+        brand,
+        city,
+        condition,
+        sellerRole,
+        inStockOnly,
+        verifiedOnly,
+        sortBy,
+      }),
+    [listings, query, categoryId, brand, city, condition, sellerRole, inStockOnly, verifiedOnly, sortBy],
+  );
+
+  const runDdgSearch = async (qOverride?: string) => {
+    const targetQ = (qOverride ?? query).trim();
+    if (!targetQ) return;
+    setDdgLoading(true);
+    setDdgError('');
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch(`/api/search/ddg?q=${encodeURIComponent(targetQ)}`, { headers });
+      const data = await res.json();
+      if (!res.ok) {
+        setDdgError(data.error || 'خطا در جست‌وجوی وب.');
+        setDdgResults([]);
+      } else {
+        setDdgResults(data.results || []);
+        setDdgFallbackUrl(data.directSearchUrl || `https://duckduckgo.com/?q=${encodeURIComponent(targetQ)}`);
+        setDdgDisclaimer(data.disclaimer || '');
+      }
+    } catch {
+      setDdgError('خطای شبکه هنگام اتصال به لایه جست‌وجوی وب.');
+      setDdgFallbackUrl(`https://duckduckgo.com/?q=${encodeURIComponent(targetQ)}`);
+    } finally {
+      setDdgLoading(false);
+    }
+  };
+
+  const FilterControls = (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div>
+        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">دسته‌بندی</label>
+        <select
+          value={categoryId}
+          onChange={(e) => setCategoryId(e.target.value)}
+          className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+        >
+          <option value="">همه دسته‌ها</option>
+          {categories.map((c) => (
+            <option key={c.id} value={c.id}>{c.nameFa}</option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">برند قطعه</label>
+        <select
+          value={brand}
+          onChange={(e) => setBrand(e.target.value)}
+          className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+        >
+          <option value="">همه برندها</option>
+          {availableBrands.map((b) => (
+            <option key={b} value={b}>{b}</option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">شهر عرضه</label>
+        <select
+          value={city}
+          onChange={(e) => setCity(e.target.value)}
+          className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+        >
+          <option value="">همه شهرها</option>
+          {availableCities.map((c) => (
+            <option key={c} value={c}>{c}</option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">مرتب‌سازی</label>
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+          className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+        >
+          <option value="RELEVANCE">مرتبط‌ترین</option>
+          <option value="NEWEST">جدیدترین</option>
+          <option value="PRICE_ASC">ارزان‌ترین</option>
+          <option value="PRICE_DESC">گران‌ترین</option>
+          <option value="MOST_VIEWED">بیشترین بازدید</option>
+        </select>
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">وضعیت قطعه</label>
+        <select
+          value={condition}
+          onChange={(e) => setCondition(e.target.value as PartCondition | '')}
+          className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+        >
+          <option value="">همه وضعیت‌ها</option>
+          <option value="NEW">نو / آکبند</option>
+          <option value="STOCK">استوک</option>
+          <option value="USED">دست‌دوم</option>
+          <option value="REFURBISHED">بازسازی‌شده</option>
+        </select>
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">نوع فروشنده</label>
+        <select
+          value={sellerRole}
+          onChange={(e) => setSellerRole(e.target.value as 'SMALL_SELLER' | 'LARGE_SELLER' | '')}
+          className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+        >
+          <option value="">همه فروشندگان</option>
+          <option value="SMALL_SELLER">فروشنده تخصصی / مغازه‌دار</option>
+          <option value="LARGE_SELLER">واردکننده / عمده‌فروش</option>
+        </select>
+      </div>
+
+      <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 pt-5 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={inStockOnly}
+          onChange={(e) => setInStockOnly(e.target.checked)}
+          className="rounded border-slate-300 text-amber-500"
+        />
+        <span>فقط موجود در انبار</span>
+      </label>
+
+      <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 pt-5 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={verifiedOnly}
+          onChange={(e) => setVerifiedOnly(e.target.checked)}
+          className="rounded border-slate-300 text-amber-500"
+        />
+        <span>فقط فروشندگان احرازشده</span>
+      </label>
+    </div>
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Search Header + Mode Switcher */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">موتور جست‌وجوی پیشرفته قطعات</h1>
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setTab('INTERNAL')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                tab === 'INTERNAL'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              جست‌وجوی داخلی یدکیمون
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('DDG');
+                if (query.trim()) void runDdgSearch(query);
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                tab === 'DDG'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>DDG Web Search</span>
+            </button>
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (tab === 'DDG') void runDdgSearch();
+          }}
+          className="flex gap-2"
+        >
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="نام قطعه، شماره فنی، کد OEM، SKU یا مدل دستگاه..."
+              className="w-full h-11 pr-10 pl-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:border-amber-500"
+            />
+          </div>
+          {tab === 'DDG' && (
+            <button
+              type="submit"
+              className="h-11 px-5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm shrink-0 cursor-pointer"
+            >
+              جست‌وجو در وب
+            </button>
+          )}
+          {isMobile && tab === 'INTERNAL' && (
+            <button
+              type="button"
+              onClick={() => setMobileFilterSheet(true)}
+              aria-label="فیلترهای تخصصی"
+              className="h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 text-xs font-semibold shrink-0"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>فیلتر</span>
+            </button>
+          )}
+        </form>
+
+        {!isMobile && tab === 'INTERNAL' && (
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">{FilterControls}</div>
+        )}
+      </div>
+
+      {/* Results View */}
+      {tab === 'INTERNAL' ? (
+        <div className="space-y-8">
+          {/* Master Parts Matches */}
+          <section className="space-y-3">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Filter className="w-4 h-4 text-amber-500" />
+              <span>بانک شناسه‌های فنی قطعات ({matchedParts.length.toLocaleString('fa-IR')} نتیجه)</span>
+            </h2>
+            {matchedParts.length === 0 ? (
+              <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500">
+                قطعه دقیقی با این مشخصات در بانک داخلی یافت نشد. می‌توانید از تب DDG Web Search یا دستیار هوشمند کمک بگیرید.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {matchedParts.map(({ part, confidence, matchedField }) => (
+                  <button
+                    key={part.id}
+                    type="button"
+                    onClick={() => onOpenPart(part)}
+                    className="text-right rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 hover:border-amber-500/60 transition-colors flex gap-3.5 items-start cursor-pointer"
+                  >
+                    <PartImage src={part.imageUrl} alt={part.nameFa} className="w-20 h-20 rounded-xl object-cover shrink-0" />
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                        {confidence === 'EXACT_CODE' ? 'تطابق دقیق شناسه' : 'تطابق مشخصات'} · {matchedField}
+                      </p>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2">{part.nameFa}</h3>
+                      <p className="text-xs font-tech text-slate-500 dark:text-slate-400 truncate">OEM: {part.oemNumber}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">{part.brand}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Active 24h Listings Matches */}
+          <section className="space-y-3">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              آگهی‌های فعال ۲۴ ساعته فروشندگان ({matchedListings.length.toLocaleString('fa-IR')} مورد)
+            </h2>
+            {matchedListings.length === 0 ? (
+              <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500">
+                آگهی فعالی با فیلترهای انتخابی شما موجود نیست.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {matchedListings.map(({ listing, matchedField }) => (
+                  <button
+                    key={listing.id}
+                    type="button"
+                    onClick={() => onOpenListing(listing)}
+                    className="text-right rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden hover:border-amber-500/60 transition-colors flex flex-col cursor-pointer"
+                  >
+                    <PartImage src={listing.imageUrl} alt={listing.title} className="w-full h-44 object-cover" />
+                    <div className="p-4 space-y-2 w-full">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {matchedField} · {listing.city} · موجودی {listing.stockQty.toLocaleString('fa-IR')}
+                      </p>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2">{listing.title}</h3>
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                        <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                          {listing.priceToman.toLocaleString('fa-IR')} تومان
+                        </span>
+                        <span className="text-amber-600 dark:text-amber-400">
+                          {formatRemainingTimeFa(listing.expiresAt)}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 p-3.5 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">نتایج جست‌وجوی خارجی اینترنتی (DDG Web Search)</p>
+              <p className="mt-0.5">
+                {ddgDisclaimer ||
+                  'اطلاعات این بخش از اینترنت عمومی (DuckDuckGo) بازیابی می‌شوند و توسط یدکیمون تأیید فنی نشده‌اند.'}
+              </p>
+            </div>
+          </div>
+
+          {ddgLoading && <p className="text-sm text-slate-500">در حال جست‌وجو در DuckDuckGo...</p>}
+          {ddgError && <p className="text-sm text-rose-600 dark:text-rose-400">{ddgError}</p>}
+
+          {!ddgLoading && ddgResults.length > 0 && (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {ddgResults.map((item, idx) => {
+                const safeHref = sanitizeExternalUrl(item.url);
+                if (!safeHref) return null;
+                return (
+                  <div key={`${safeHref}-${idx}`} className="py-3.5 space-y-1">
+                    <p className="text-[11px] font-tech text-emerald-700 dark:text-emerald-400">{item.sourceHost}</p>
+                    <a
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-sm font-bold text-slate-900 dark:text-white hover:text-amber-600 inline-flex items-center gap-1.5"
+                    >
+                      <span>{item.title}</span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    </a>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{item.snippet}</p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {!ddgLoading && ddgResults.length === 0 && (
+            <div className="py-6 text-center space-y-3">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                {query.trim()
+                  ? 'نتیجه مستقیم در محیط فعلی دریافت نشد یا عبارت جست‌وجو نتیجه عمومی نداشت.'
+                  : 'عبارت قطعه یا کد OEM را وارد کرده و دکمه «جست‌وجو در وب» را بزنید.'}
+              </p>
+              {ddgFallbackUrl && sanitizeExternalUrl(ddgFallbackUrl) && (
+                <a
+                  href={sanitizeExternalUrl(ddgFallbackUrl)!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold"
+                >
+                  <span>باز کردن مستقیم جست‌وجو در DuckDuckGo</span>
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Mobile Bottom Sheet for Filters */}
+      <MobileBottomSheet
+        open={mobileFilterSheet}
+        onClose={() => setMobileFilterSheet(false)}
+        title="فیلترهای تخصصی قطعات"
+      >
+        <div className="space-y-4">
+          {FilterControls}
+          <button
+            type="button"
+            onClick={() => setMobileFilterSheet(false)}
+            className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-bold text-sm"
+          >
+            اعمال فیلترها
+          </button>
+        </div>
+      </MobileBottomSheet>
+    </div>
+  );
+};
