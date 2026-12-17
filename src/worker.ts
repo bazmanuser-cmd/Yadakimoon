@@ -2,6 +2,10 @@ import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@supabase/supabase-js';
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 
+interface Fetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
 export interface Env {
   ASSETS: Fetcher;
   GEMINI_API_KEY?: string;
