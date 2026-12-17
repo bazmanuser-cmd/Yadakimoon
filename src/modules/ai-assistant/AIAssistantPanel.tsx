@@ -16,6 +16,7 @@ interface AiChatMessage {
   text: string;
   imagePreview?: string;
   webSources?: Array<{ url: string; title?: string }>;
+  toolResults?: Array<{ tool: string; error?: string; rowCount?: number; rows?: unknown[] }>;
 }
 
 const ROLE_PROMPTS: Record<UserRole | 'PUBLIC', string[]> = {
@@ -118,7 +119,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({ role, parts,
 
     try {
       const authHeaders = await getFirebaseAuthHeaders();
-      const res = await fetch('/api/ai/assist', {
+      const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
@@ -142,6 +143,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({ role, parts,
             sender: 'ai',
             text: data.reply,
             webSources: data.webSources || [],
+            toolResults: data.toolResults || [],
           },
         ]);
         setImageBase64(null);
@@ -212,6 +214,27 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({ role, parts,
                 <img src={m.imagePreview} alt="تصویر قطعه ارسالی" className="w-40 h-32 object-cover rounded-xl" />
               )}
               <div className="whitespace-pre-wrap">{m.text}</div>
+              {m.toolResults && m.toolResults.length > 0 && (
+                <details className="pt-2 border-t border-slate-200 dark:border-slate-700">
+                  <summary className="text-[11px] font-bold text-slate-500 dark:text-slate-400 cursor-pointer">
+                    نتایج ابزارهای بررسی‌شده
+                  </summary>
+                  <div className="mt-2 space-y-2">
+                    {m.toolResults.map((tool, index) => (
+                      <div key={`${tool.tool}-${index}`} className="rounded-lg bg-white/70 dark:bg-slate-950/40 p-2 text-[11px]">
+                        <div className="font-bold">{tool.tool}</div>
+                        {tool.error ? (
+                          <div className="text-rose-600 dark:text-rose-300">{tool.error}</div>
+                        ) : (
+                          <pre className="mt-1 whitespace-pre-wrap overflow-x-auto">
+                            {JSON.stringify(tool, null, 2)}
+                          </pre>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
               {m.webSources && m.webSources.length > 0 && (
                 <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1">
                   <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">منابع اینترنتی استفاده‌شده:</p>

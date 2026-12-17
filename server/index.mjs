@@ -31,6 +31,23 @@ const admin = getApps().length ? getApps()[0] : initializeApp({ projectId: GOOGL
 const firebaseAuth = GOOGLE_PROJECT_ID ? getAuth(admin) : null;
 const aiClient = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
 
+const DEFAULT_AGENT_SYSTEM_PROMPT = `
+تو دستیار عامل هوشمند رسمی پلتفرم یدکیمون هستی؛ یک مشاور تخصصی فارسی‌زبان برای خرید، فروش، مدیریت آگهی، جست‌وجوی قطعات و راهنمایی کاربران.
+همیشه دقیق، کوتاه، حرفه‌ای و مبتنی بر داده‌های زندهٔ MySQL و وضعیت فعلی نشست باش. هیچ اطلاعاتی را حدس نزن و اگر داده‌ای پیدا نشد، صریح بگو.
+ساختار واقعی سایت:
+- صفحهٔ اصلی، جست‌وجو، قطعات، آگهی‌ها، فروشندگان، دستیار هوشمند، احراز هویت، داشبورد نقش‌ها و پنل مدیر.
+- داده‌های اصلی در جداول ym_categories، ym_parts، ym_listings، ym_users، ym_purchase_requests، ym_seller_offers، ym_conversations، ym_chat_messages، ym_inventory، ym_warehouses، ym_favorites، ym_reviews، ym_notifications، ym_reports، ym_audit_logs و ym_ads قرار دارند.
+- دادهٔ احراز هویت و نشست در ym_auth_users و ym_sessions است؛ رمز عبور و توکن‌ها هرگز نباید در پاسخ ظاهر شوند.
+برای پاسخ‌گویی، از ابزارهای فراهم‌شده استفاده کن:
+- runReadOnlyQuery برای کوئری‌های SELECT ایمن
+- searchListings و searchParts برای جست‌وجوی آگهی/قطعه
+- siteStats برای آمار کلی
+- currentUser برای وضعیت کاربر فعلی
+- mediaList برای رسانه‌های محلی
+- help برای راهنمای بخش‌های سایت
+نتیجهٔ ابزار را خلاصه کن، منبع یا جدول را ذکر کن، و اقدام‌های بعدی عملی پیشنهاد بده. اگر کاربر خواست دادهٔ خصوصی دیگری را ببین، درخواست را رد کن.
+`;
+
 async function generateGeminiText(prompt) {
   if (!aiClient) throw new Error('GEMINI_API_KEY is not configured');
   let timer;
@@ -281,6 +298,192 @@ function parseJsonValue(value) {
     }
   }
   return value || {};
+}
+
+const AGENT_ALLOWED_TABLES = new Set([
+  'ym_categories',
+  'ym_parts',
+  'ym_listings',
+  'ym_users',
+  'ym_purchase_requests',
+  'ym_seller_offers',
+  'ym_conversations',
+  'ym_chat_messages',
+  'ym_inventory',
+  'ym_warehouses',
+  'ym_favorites',
+  'ym_reviews',
+  'ym_notifications',
+  'ym_reports',
+  'ym_audit_logs',
+  'ym_ads',
+]);
+
+const AGENT_DENIED_TABLES = new Set([
+  'ym_auth_users',
+  'ym_sessions',
+  'ym_admin_credentials',
+  'ym_runtime_config',
+]);
+
+function assertReadOnlyQuery(sql) {
+  const query = String(sql || '').trim();
+  if (!query) throw new Error('کوئری الزامی است.');
+  if (query.length > 4000) throw new Error('کوئری خیلی طولانی است.');
+  if (!/^SELECT\b/i.test(query) && !/^WITH\b/i.test(query)) {
+    throw new Error('فقط کوئری SELECT یا WITH ... SELECT مجاز است.');
+  }
+  if (query.includes(';') || /(?:--|\/\*|\*\/|#)/.test(query)) {
+    throw new Error('چندکوئری یا کامنت SQL مجاز نیست.');
+  }
+  const denied = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|REPLACE|MERGE|CALL|EXECUTE|INTO\s+(?:OUTFILE|DUMPFILE)|LOAD_FILE|INFORMATION_SCHEMA|PERFORMANCE_SCHEMA|MYSQL)\b/i;
+  if (denied.test(query)) throw new Error('دستور تغییر یا دسترسی سیستمی در کوئری مجاز نیست.');
+  if (/\b(PASSWORD_HASH|PASSWORD|TOKEN|SECRET|SESSION_TOKEN)\b/i.test(query)) {
+    throw new Error('دسترسی به ستون‌های حساس مجاز نیست.');
+  }
+
+  const cteNames = new Set();
+  for (const match of query.matchAll(/\b([A-Za-z_]\w*)\s+AS\s*\(/gi)) {
+    cteNames.add(match[1].toLowerCase());
+  }
+  const tableRefs = [...query.matchAll(/\b(?:FROM|JOIN)\s+`?([A-Za-z_]\w*)`?/gi)]
+    .map((match) => match[1].toLowerCase());
+  for (const table of tableRefs) {
+    if (cteNames.has(table)) continue;
+    if (AGENT_DENIED_TABLES.has(table)) throw new Error('دسترسی به جدول حساس مجاز نیست.');
+    if (!AGENT_ALLOWED_TABLES.has(table)) throw new Error(`دسترسی به جدول ${table} مجاز نیست.`);
+  }
+
+  const limitMatches = [...query.matchAll(/\bLIMIT\s+(\d+)/gi)];
+  if (limitMatches.length > 0) {
+    const finalLimit = limitMatches.at(-1);
+    const remainder = query.slice(query.lastIndexOf(finalLimit[0]) + finalLimit[0].length).trim();
+    if (remainder && !/^OFFSET\s+\d+/i.test(remainder)) {
+      throw new Error('LIMIT باید در انتهای کوئری باشد.');
+    }
+    if (Number(finalLimit[1]) > 50) throw new Error('حداکثر LIMIT برابر ۵۰ است.');
+  }
+
+  return limitMatches.length > 0 ? query : `${query} LIMIT 50`;
+}
+
+function sanitizeAgentValue(value, currentUid, resourceId = '') {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeAgentValue(item, currentUid, resourceId));
+  }
+  if (!value || typeof value !== 'object') return value;
+  const sanitized = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (/^(password_hash|password|token|secret|session_token)$/i.test(key)) {
+      sanitized[key] = '[REDACTED]';
+      continue;
+    }
+    if (key === 'private' && resourceId && resourceId !== currentUid) continue;
+    if (key === 'data' && typeof raw === 'string') {
+      const parsed = parseJsonValue(raw);
+      sanitized[key] = sanitizeAgentValue(parsed, currentUid, resourceId);
+      continue;
+    }
+    sanitized[key] = sanitizeAgentValue(raw, currentUid, resourceId);
+  }
+  return sanitized;
+}
+
+async function runReadOnlyQuery(sql, currentUid, params = []) {
+  const safeSql = assertReadOnlyQuery(sql);
+  const [rows] = await pool.query({ sql: safeSql, timeout: 3000 }, params);
+  return {
+    sql: safeSql,
+    rowCount: rows.length,
+    rows: rows.map((row) => sanitizeAgentValue(row, currentUid, String(row.id || row.uid || ''))),
+  };
+}
+
+async function executeAgentTool(tool, args = {}, currentUid = '') {
+  switch (tool) {
+    case 'runReadOnlyQuery': {
+      const result = await runReadOnlyQuery(args.sql || args.query, currentUid);
+      return { tool, ...result };
+    }
+    case 'searchListings': {
+      const term = String(args.query || '').trim().slice(0, 120);
+      const status = args.status === 'ACTIVE' ? 'ACTIVE' : '';
+      const limit = Math.min(50, Math.max(1, Number(args.limit) || 10));
+      const where = [
+        term ? `CONCAT_WS(' ', JSON_UNQUOTE(JSON_EXTRACT(data,'$.title')), JSON_UNQUOTE(JSON_EXTRACT(data,'$.brand')), JSON_UNQUOTE(JSON_EXTRACT(data,'$.oemCode')), JSON_UNQUOTE(JSON_EXTRACT(data,'$.sellerName'))) LIKE ?` : '',
+        status ? `JSON_UNQUOTE(JSON_EXTRACT(data,'$.status')) = ?` : '',
+      ].filter(Boolean).join(' AND ');
+      const sql = `SELECT id, data FROM ym_listings${where ? ` WHERE ${where}` : ''} ORDER BY updated_at DESC LIMIT ${limit}`;
+      const params = [];
+      if (term) params.push(`%${term}%`);
+      if (status) params.push(status);
+      const result = await runReadOnlyQuery(sql, currentUid, params);
+      return { tool, ...result };
+    }
+    case 'searchParts': {
+      const term = String(args.query || '').trim().slice(0, 120);
+      const limit = Math.min(50, Math.max(1, Number(args.limit) || 10));
+      const where = term
+        ? `CONCAT_WS(' ', JSON_UNQUOTE(JSON_EXTRACT(data,'$.nameFa')), JSON_UNQUOTE(JSON_EXTRACT(data,'$.nameEn')), JSON_UNQUOTE(JSON_EXTRACT(data,'$.brand')), JSON_UNQUOTE(JSON_EXTRACT(data,'$.oemNumber')), JSON_UNQUOTE(JSON_EXTRACT(data,'$.partNumber'))) LIKE ?`
+        : '';
+      const sql = `SELECT id, data FROM ym_parts${where ? ` WHERE ${where}` : ''} ORDER BY updated_at DESC LIMIT ${limit}`;
+      const result = await runReadOnlyQuery(sql, currentUid, term ? [`%${term}%`] : []);
+      return { tool, ...result };
+    }
+    case 'siteStats': {
+      const result = await runReadOnlyQuery(
+        `SELECT
+          (SELECT COUNT(*) FROM ym_listings) AS listings,
+          (SELECT COUNT(*) FROM ym_parts) AS parts,
+          (SELECT COUNT(*) FROM ym_categories) AS categories,
+          (SELECT COUNT(*) FROM ym_users) AS users,
+          (SELECT COUNT(*) FROM ym_purchase_requests) AS requests,
+          (SELECT COUNT(*) FROM ym_ads) AS ads`,
+        currentUid,
+      );
+      return { tool, ...result };
+    }
+    case 'currentUser': {
+      const authUser = await getAuthUser(currentUid);
+      const [[profileRow]] = await pool.query('SELECT data FROM ym_users WHERE id = ?', [currentUid]);
+      const profile = profileRow
+        ? sanitizeAgentValue(parseJsonValue(profileRow.data), currentUid, currentUid)
+        : null;
+      return { tool, user: authUser, profile };
+    }
+    case 'mediaList': {
+      const entries = await fs.readdir(UPLOAD_DIR, { withFileTypes: true });
+      const files = entries
+        .filter((entry) => entry.isFile())
+        .map((entry) => ({ filename: entry.name, url: `/api/media/${encodeURIComponent(entry.name)}` }));
+      return { tool, files };
+    }
+    case 'help':
+      return {
+        tool,
+        help: [
+          'صفحهٔ اصلی: معرفی پلتفرم و تبلیغات فعال.',
+          'جست‌وجو: جست‌وجوی آگهی‌ها و قطعات با فیلترهای برند، شهر و وضعیت.',
+          'قطعات و آگهی‌ها: مشاهدهٔ جزئیات، موجودی، قیمت و فروشنده.',
+          'احراز هویت: ثبت‌نام/ورود محلی و ورود Google.',
+          'داشبورد: مدیریت درخواست خرید، آگهی، موجودی و گفت‌وگو با نقش کاربر.',
+          'دستیار هوشمند: راهنمایی مبتنی بر دادهٔ زندهٔ MySQL.',
+          'پنل مدیر: مدیریت کاربران، آگهی‌ها، گزارش‌ها و تنظیمات.',
+        ],
+      };
+    default:
+      throw new Error('ابزار درخواستی پشتیبانی نمی‌شود.');
+  }
+}
+
+function inferAgentTools(message) {
+  const text = String(message || '').toLowerCase();
+  const tools = ['currentUser', 'siteStats'];
+  if (/آگهی|فروشنده|قیمت|موجودی|لیستینگ|listing|seller/.test(text)) tools.push('searchListings');
+  if (/قطعه|برند|مدل|oem|part|کد/.test(text)) tools.push('searchParts');
+  if (/رسانه|فایل|تصویر|آپلود|media/.test(text)) tools.push('mediaList');
+  if (/راهنما|چطور|بخش|صفحه|نحوه|help/.test(text)) tools.push('help');
+  return [...new Set(tools)];
 }
 
 function matchesFilters(data, query) {
@@ -637,22 +840,84 @@ app.delete('/api/ads/:id', requireSession, async (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/ai/assist', requireSession, async (req, res) => {
+async function handleAgentChat(req, res) {
+  const message = String(req.body?.message || req.body?.prompt || '').trim();
+  if (!message) {
+    res.status(400).json({ error: 'پیام الزامی است.' });
+    return;
+  }
   if (!aiClient) {
     res.status(503).json({ error: 'GEMINI_API_KEY تنظیم نشده است.' });
     return;
   }
-  const prompt = String(req.body?.prompt || '').trim();
-  if (!prompt) {
-    res.status(400).json({ error: 'prompt الزامی است.' });
-    return;
+
+  const requestedTools = Array.isArray(req.body?.tools)
+    ? req.body.tools.map((tool) => String(tool))
+    : inferAgentTools(message);
+  const toolNames = [...new Set(['currentUser', ...requestedTools])];
+  const toolArgs = req.body?.toolArgs && typeof req.body.toolArgs === 'object'
+    ? req.body.toolArgs
+    : {};
+  const toolResults = [];
+  for (const tool of toolNames) {
+    try {
+      toolResults.push(await executeAgentTool(tool, toolArgs[tool] || {}, req.localUser.uid));
+    } catch (error) {
+      toolResults.push({
+        tool,
+        error: error instanceof Error ? error.message : 'خطا در اجرای ابزار.',
+      });
+    }
   }
+
+  const prompt = `${DEFAULT_AGENT_SYSTEM_PROMPT}
+
+پیام کاربر:
+${message}
+
+نتیجهٔ ابزارهای امن سایت (JSON):
+${JSON.stringify(toolResults)}
+
+پاسخ فارسی، دقیق و عملی بده؛ فقط از داده‌های بالا استفاده کن و اگر ابزار خطا داشت آن را شفاف بیان کن.`;
+
   try {
     const response = await generateGeminiText(prompt);
-    res.json({ text: response.text || '' });
+    const reply = response.text || '';
+    res.json({
+      reply,
+      text: reply,
+      toolResults,
+      toolsUsed: toolNames,
+    });
   } catch (error) {
     console.error('Gemini assist failed:', error instanceof Error ? error.message : error);
     res.status(502).json({ error: 'خطا در ارتباط با Gemini.' });
+  }
+}
+
+app.post('/api/chat', requireSession, handleAgentChat);
+app.post('/api/ai/assist', requireSession, handleAgentChat);
+
+app.post('/api/agent/query', requireSession, async (req, res) => {
+  try {
+    const result = await runReadOnlyQuery(req.body?.sql || req.body?.query, req.localUser.uid);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : 'کوئری مجاز نیست.',
+    });
+  }
+});
+
+app.post('/api/agent/tools', requireSession, async (req, res) => {
+  const tool = String(req.body?.tool || '');
+  try {
+    const result = await executeAgentTool(tool, req.body?.args || {}, req.localUser.uid);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : 'خطا در اجرای ابزار.',
+    });
   }
 });
 
