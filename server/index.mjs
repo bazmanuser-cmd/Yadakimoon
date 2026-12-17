@@ -38,6 +38,7 @@ const DIST_DIR = path.join(__dirname, '..', 'dist');
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
 const PORT = Number(process.env.PORT || 3001);
+const HOST = process.env.HOST?.trim() || '127.0.0.1';
 const databaseConfig = resolveDatabaseConfig(process.env);
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const UPLOAD_DIR = process.env.UPLOAD_DIR || '/var/www/yadakimoon/uploads';
@@ -2126,8 +2127,8 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: 'خطای داخلی سرور.' });
 });
 
-const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Yadakimoon API and frontend listening on 0.0.0.0:${PORT}`);
+const server = app.listen(PORT, HOST, () => {
+  console.log(`Yadakimoon API and frontend listening on ${HOST}:${PORT}`);
 });
 
 let shutdownStarted = false;
