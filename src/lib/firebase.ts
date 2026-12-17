@@ -67,7 +67,17 @@ async function completeGoogleRedirect(): Promise<LocalUser | null> {
   if (googleRedirectCompletionPromise) return googleRedirectCompletionPromise;
 
   googleRedirectCompletionPromise = (async () => {
-    await googleAuth.authStateReady();
+    let authReadyTimeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        googleAuth.authStateReady(),
+        new Promise<null>((resolve) => {
+          authReadyTimeoutId = setTimeout(() => resolve(null), 3000);
+        }),
+      ]);
+    } finally {
+      if (authReadyTimeoutId) clearTimeout(authReadyTimeoutId);
+    }
     let redirectUser = googleAuth.currentUser;
 
     if (!redirectUser) {
