@@ -870,7 +870,8 @@ async function handleAgentChat(req, res) {
     }
   }
 
-  const prompt = `${DEFAULT_AGENT_SYSTEM_PROMPT}
+  const agentSystemPrompt = runtimeConfig.systemPromptOverride?.trim() || DEFAULT_AGENT_SYSTEM_PROMPT;
+  const prompt = `${agentSystemPrompt}
 
 پیام کاربر:
 ${message}
