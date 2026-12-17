@@ -34,6 +34,7 @@ export interface ConfirmationResult {
 
 const TOKEN_KEY = 'ydk_local_session';
 const GOOGLE_REDIRECT_KEY = 'ydk_google_redirect_pending';
+const API_BASE_URL = window.location.origin;
 const listeners = new Set<(user: LocalUser | null) => void>();
 
 function notify(user: LocalUser | null) {
@@ -45,7 +46,7 @@ function getToken(): string {
 }
 
 async function request(path: string, init: RequestInit = {}) {
-  const res = await fetch(path, init);
+  const res = await fetch(new URL(path, API_BASE_URL), init);
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(payload.error || `خطای سرور (${res.status})`);
   return payload;
@@ -81,7 +82,13 @@ export function onAuthStateChanged(callback: (user: LocalUser | null) => void): 
     try {
       await googleAuth.authStateReady();
       const redirectResult = await getRedirectResult(googleAuth);
-      const redirectUser = redirectResult?.user ?? googleAuth.currentUser;
+      let redirectUser = redirectResult?.user ?? googleAuth.currentUser;
+      if (!redirectUser && googleRedirectPending) {
+        for (let attempt = 0; attempt < 10 && !redirectUser; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          redirectUser = googleAuth.currentUser;
+        }
+      }
       if (redirectUser) {
         const idToken = await redirectUser.getIdToken();
         const payload = await request('/api/auth/google', {

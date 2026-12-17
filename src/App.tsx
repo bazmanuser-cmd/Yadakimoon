@@ -306,7 +306,7 @@ export default function App() {
       if (u) {
         setProfileLoading(true);
         void loadAuthenticatedUserData(u.uid);
-        if (window.location.pathname === '/auth') {
+        if (window.location.pathname === '/auth' || window.location.pathname === '/') {
           navigate('dashboard');
         }
       } else {
