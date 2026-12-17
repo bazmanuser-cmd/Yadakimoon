@@ -838,23 +838,32 @@ for (const table of Object.values(resourceTables)) {
   );
 }
 
+let databaseHealthy = false;
 try {
   await checkDatabaseConnection(pool);
   for (const statement of schemaStatements) await pool.query(statement);
+  databaseHealthy = true;
 } catch (error) {
-  console.error(formatDatabaseError(error, databaseConfig));
-  console.error('Database config:', databaseConfigSummary(databaseConfig));
-  throw error;
+  console.error('[startup] MySQL unavailable; server starts in degraded mode.', formatDatabaseError(error, databaseConfig));
+  console.error('Database config (no secrets):', databaseConfigSummary(databaseConfig));
 }
 
-if (ADMIN_INITIAL_PASSWORD) {
-  await pool.query(
-    `INSERT IGNORE INTO ym_admin_credentials(username,password_hash,must_change,updated_at) VALUES (?, ?, 1, ?)`,
-    [ADMIN_USERNAME, hashPassword(ADMIN_INITIAL_PASSWORD), Date.now()],
-  );
+if (ADMIN_INITIAL_PASSWORD && databaseHealthy) {
+  try {
+    await pool.query(
+      `INSERT IGNORE INTO ym_admin_credentials(username,password_hash,must_change,updated_at) VALUES (?, ?, 1, ?)`,
+      [ADMIN_USERNAME, hashPassword(ADMIN_INITIAL_PASSWORD), Date.now()],
+    );
+  } catch (error) {
+    console.error('Admin credential seeding failed:', error instanceof Error ? error.message : error);
+  }
 }
 
-await fs.mkdir(UPLOAD_DIR, { recursive: true });
+try {
+  await fs.mkdir(UPLOAD_DIR, { recursive: true });
+} catch (error) {
+  console.error(`[startup] uploads directory unavailable (${UPLOAD_DIR}):`, error instanceof Error ? error.message : error);
+}
 
 function makeId(prefix) {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
@@ -1018,10 +1027,18 @@ const runtimeConfig = {
   proxyUrls: [],
 };
 
-const [[runtimeRow]] = await pool.query(
-  'SELECT config_value FROM ym_runtime_config WHERE config_key = ?',
-  ['platform'],
-);
+let runtimeRow = null;
+if (databaseHealthy) {
+  try {
+    const [[row]] = await pool.query(
+      'SELECT config_value FROM ym_runtime_config WHERE config_key = ?',
+      ['platform'],
+    );
+    runtimeRow = row ?? null;
+  } catch (error) {
+    console.error('[startup] could not load runtime config:', error instanceof Error ? error.message : error);
+  }
+}
 if (runtimeRow) {
   const savedConfig = parseJsonValue(runtimeRow.config_value);
   if (typeof savedConfig.ddgEnabled !== 'boolean') savedConfig.ddgEnabled = true;
@@ -1330,6 +1347,7 @@ app.get('/api/health', async (_req, res) => {
     res.status(503).json({
       ok: false,
       database: 'unavailable',
+      degraded: true,
       error: formatDatabaseError(error, databaseConfig),
       serverTime: Date.now(),
     });
@@ -1338,6 +1356,7 @@ app.get('/api/health', async (_req, res) => {
   res.json({
     ok: true,
     database: 'ok',
+    degraded: !databaseHealthy,
     serverTime: Date.now(),
     services: {
       mysqlConfigured: true,
