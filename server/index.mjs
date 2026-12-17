@@ -70,17 +70,26 @@ async function generateGeminiText(prompt) {
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
 
-  function geminiErrorMessage(error) {
-    const status = Number(error?.status || error?.code || 0);
-    if (status === 403) {
-      return 'کلید Gemini مجاز به مدل یا API فعلی نیست. GEMINI_API_KEY و GEMINI_MODEL را در .env بررسی کنید.';
-    }
-    if (status === 429) return 'سقف درخواست Gemini پر شده است. کمی بعد تلاش کنید.';
-    if (error instanceof Error && error.message.includes('timed out')) {
-      return 'درخواست Gemini بیش از حد طول کشید.';
-    }
-    return 'خطا در ارتباط با Gemini.';
+function geminiErrorMessage(error) {
+  const status = Number(error?.status || error?.code || 0);
+  if (status === 403) {
+    return 'کلید Gemini مجاز به مدل یا API فعلی نیست. GEMINI_API_KEY و GEMINI_MODEL را در .env بررسی کنید.';
+  }
+  if (status === 429) return 'سقف درخواست Gemini پر شده است. کمی بعد تلاش کنید.';
+  if (error instanceof Error && error.message.includes('timed out')) {
+    return 'درخواست Gemini بیش از حد طول کشید.';
+  }
+  return 'خطا در ارتباط با Gemini.';
+}
+
+function sanitizeHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
   }
 }
 
