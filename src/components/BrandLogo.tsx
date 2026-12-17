@@ -31,7 +31,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ size = 'md', onClick }) =>
         className={`${heightClass} w-auto object-contain select-none dark:hidden`}
       />
       <img
-        src="/logo-dark.svg"
+        src="/darkmode.jpg"
         alt="Yadakimoon | یدکیمون"
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
