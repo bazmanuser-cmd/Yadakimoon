@@ -4,9 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "node server/index.mjs",
     "build": "vite build",
-    "start": "tsx server.ts",
+    "start": "node server/index.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
@@ -23,6 +23,7 @@
     "firebase": "^13.5.1",
     "firebase-admin": "^14.6.0",
     "lucide-react": "^0.546.0",
+    "mysql2": "^3.15.3",
     "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

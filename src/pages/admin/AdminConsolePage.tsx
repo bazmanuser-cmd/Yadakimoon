@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import { MediaUploadField } from '../../components/MediaUploadField';
-import { signInWithGoogle } from '../../lib/firebase';
+import { signInWithGoogle, type LocalUser } from '../../lib/firebase';
 import {
   adminCreateCategory,
   adminCreatePart,
@@ -46,10 +46,9 @@ import type {
   ReportItem,
   UserProfile,
 } from '../../types/domain';
-import type { User } from 'firebase/auth';
 
 interface AdminConsolePageProps {
-  firebaseUser: User | null;
+  firebaseUser: LocalUser | null;
   supabaseConfigured?: boolean;
   categories: Category[];
   parts: Part[];

@@ -1,0 +1,658 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import express from 'express';
+import mysql from 'mysql2/promise';
+import { GoogleGenAI } from '@google/genai';
+import { getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.join(__dirname, '..', '.env') });
+
+const PORT = Number(process.env.PORT || 3001);
+const DB_HOST = process.env.DB_HOST || '127.0.0.1';
+const DB_PORT = Number(process.env.DB_PORT || 3306);
+const DB_USER = process.env.DB_USER || 'yadakimoon';
+const DB_PASSWORD = process.env.DB_PASSWORD || '';
+const DB_NAME = (process.env.DB_NAME || 'yadakimoon').replace(/[^a-zA-Z0-9_]/g, '');
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const UPLOAD_DIR = process.env.UPLOAD_DIR || '/var/www/yadakimoon/uploads';
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || '';
+const GOOGLE_PROJECT_ID = process.env.GOOGLE_PROJECT_ID?.trim() || '';
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME?.trim() || 'admin';
+const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD?.trim() || '';
+
+if (!DB_NAME) throw new Error('DB_NAME is invalid.');
+
+const admin = getApps().length ? getApps()[0] : initializeApp({ projectId: GOOGLE_PROJECT_ID || undefined });
+const firebaseAuth = GOOGLE_PROJECT_ID ? getAuth(admin) : null;
+const aiClient = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
+
+const pool = mysql.createPool({
+  host: DB_HOST,
+  port: DB_PORT,
+  user: DB_USER,
+  password: DB_PASSWORD,
+  database: DB_NAME,
+  waitForConnections: true,
+  connectionLimit: 10,
+  charset: 'utf8mb4',
+});
+
+const resourceTables = {
+  users: 'ym_users',
+  categories: 'ym_categories',
+  parts: 'ym_parts',
+  listings: 'ym_listings',
+  purchaseRequests: 'ym_purchase_requests',
+  sellerOffers: 'ym_seller_offers',
+  conversations: 'ym_conversations',
+  chatMessages: 'ym_chat_messages',
+  sellerInventory: 'ym_inventory',
+  warehouses: 'ym_warehouses',
+  favorites: 'ym_favorites',
+  reviews: 'ym_reviews',
+  notifications: 'ym_notifications',
+  reports: 'ym_reports',
+  auditLogs: 'ym_audit_logs',
+  ads: 'ym_ads',
+};
+
+const schemaStatements = [
+  `CREATE TABLE IF NOT EXISTS ym_auth_users (
+    uid VARCHAR(128) PRIMARY KEY,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NULL,
+    display_name VARCHAR(255) NOT NULL DEFAULT '',
+    provider VARCHAR(32) NOT NULL DEFAULT 'local',
+    email_verified TINYINT(1) NOT NULL DEFAULT 1,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS ym_sessions (
+    token_hash CHAR(64) PRIMARY KEY,
+    uid VARCHAR(128) NOT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    INDEX idx_sessions_uid (uid)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS ym_admin_credentials (
+    username VARCHAR(64) PRIMARY KEY,
+    password_hash VARCHAR(255) NOT NULL,
+    must_change TINYINT(1) NOT NULL DEFAULT 0,
+    updated_at BIGINT NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS ym_runtime_config (
+    config_key VARCHAR(64) PRIMARY KEY,
+    config_value JSON NOT NULL,
+    updated_at BIGINT NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+];
+
+for (const table of Object.values(resourceTables)) {
+  schemaStatements.push(
+    `CREATE TABLE IF NOT EXISTS ${table} (
+      id VARCHAR(128) PRIMARY KEY,
+      data JSON NOT NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      INDEX idx_${table}_updated (updated_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  );
+}
+
+for (const statement of schemaStatements) await pool.query(statement);
+
+if (ADMIN_INITIAL_PASSWORD) {
+  await pool.query(
+    `INSERT IGNORE INTO ym_admin_credentials(username,password_hash,must_change,updated_at) VALUES (?, ?, 1, ?)`,
+    [ADMIN_USERNAME, hashPassword(ADMIN_INITIAL_PASSWORD), Date.now()],
+  );
+}
+
+await fs.mkdir(UPLOAD_DIR, { recursive: true });
+
+function makeId(prefix) {
+  return `${prefix}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password, stored) {
+  const [salt, expected] = String(stored || '').split(':');
+  if (!salt || !expected) return false;
+  const actual = crypto.scryptSync(password, salt, 64);
+  const expectedBuffer = Buffer.from(expected, 'hex');
+  return actual.length === expectedBuffer.length && crypto.timingSafeEqual(actual, expectedBuffer);
+}
+
+function signSession(uid) {
+  const payload = Buffer.from(JSON.stringify({ uid, exp: Date.now() + 30 * 86400_000 })).toString('base64url');
+  const signature = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function verifySessionToken(token) {
+  const [payload, signature] = String(token || '').split('.');
+  if (!payload || !signature) return null;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const signatureBuffer = Buffer.from(signature);
+  const expectedBuffer = Buffer.from(expected);
+  if (signatureBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return parsed.exp > Date.now() ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function bearer(req) {
+  const header = req.headers.authorization;
+  return header?.startsWith('Bearer ') ? header.slice(7).trim() : '';
+}
+
+async function requireSession(req, res, next) {
+  const token = bearer(req);
+  const parsed = verifySessionToken(token);
+  if (!parsed) {
+    res.status(401).json({ error: 'نشست معتبر نیست.' });
+    return;
+  }
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const [[session]] = await pool.query('SELECT uid, expires_at FROM ym_sessions WHERE token_hash = ? AND expires_at > ?', [
+    tokenHash,
+    Date.now(),
+  ]);
+  if (!session || session.uid !== parsed.uid) {
+    res.status(401).json({ error: 'نشست منقضی شده است.' });
+    return;
+  }
+  req.localUser = { uid: session.uid };
+  next();
+}
+
+async function createSession(uid) {
+  const token = signSession(uid);
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const now = Date.now();
+  await pool.query('INSERT INTO ym_sessions(token_hash, uid, expires_at, created_at) VALUES (?, ?, ?, ?)', [
+    tokenHash,
+    uid,
+    now + 30 * 86400_000,
+    now,
+  ]);
+  return token;
+}
+
+async function getAuthUser(uid) {
+  const [[row]] = await pool.query(
+    'SELECT uid, email, display_name, provider, email_verified FROM ym_auth_users WHERE uid = ?',
+    [uid],
+  );
+  if (!row) return null;
+  return {
+    uid: row.uid,
+    email: row.email,
+    displayName: row.display_name,
+    phoneNumber: null,
+    providerData: [{ providerId: row.provider, email: row.email }],
+    provider: row.provider,
+    emailVerified: Boolean(row.email_verified),
+  };
+}
+
+const runtimeConfig = {
+  aiEnabled: true,
+  visionEnabled: true,
+  ddgEnabled: false,
+  aiRateLimitPerMin: 20,
+  systemPromptOverride: '',
+};
+
+const [[runtimeRow]] = await pool.query(
+  'SELECT config_value FROM ym_runtime_config WHERE config_key = ?',
+  ['platform'],
+);
+if (runtimeRow) Object.assign(runtimeConfig, parseJsonValue(runtimeRow.config_value));
+
+function signAdminToken(username) {
+  const payload = Buffer.from(JSON.stringify({ sub: username, role: 'ADMIN', exp: Date.now() + 8 * 3600_000 })).toString('base64url');
+  const signature = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function verifyAdminToken(token) {
+  const [payload, signature] = String(token || '').split('.');
+  if (!payload || !signature) return null;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const signatureBuffer = Buffer.from(signature);
+  const expectedBuffer = Buffer.from(expected);
+  if (signatureBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return parsed.role === 'ADMIN' && parsed.exp > Date.now() ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function requireAdmin(req, res, next) {
+  const parsed = verifyAdminToken(bearer(req));
+  if (!parsed) {
+    res.status(401).json({ error: 'نشست مدیر نامعتبر است.' });
+    return;
+  }
+  req.adminUser = parsed.sub;
+  next();
+}
+
+function parseJsonValue(value) {
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return {};
+    }
+  }
+  return value || {};
+}
+
+function matchesFilters(data, query) {
+  return Object.entries(query).every(([key, expected]) => {
+    if (key === 'limit' || key === 'sort') return true;
+    if (key.endsWith('__in')) {
+      const values = String(expected).split(',');
+      return values.includes(String(data[key.slice(0, -4)]));
+    }
+    return String(data[key]) === String(expected);
+  });
+}
+
+async function listResource(resource, query) {
+  const table = resourceTables[resource];
+  if (!table) return null;
+  const limit = Math.min(500, Math.max(1, Number(query.limit) || 100));
+  const [rows] = await pool.query(`SELECT id, data FROM ${table} ORDER BY updated_at DESC LIMIT ?`, [limit]);
+  return rows.map((row) => ({ id: row.id, ...parseJsonValue(row.data) })).filter((row) => matchesFilters(row, query));
+}
+
+async function upsertResource(resource, id, data) {
+  const table = resourceTables[resource];
+  if (!table) throw new Error('Unknown resource');
+  const now = Date.now();
+  await pool.query(
+    `INSERT INTO ${table}(id, data, created_at, updated_at) VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = VALUES(updated_at)`,
+    [id, JSON.stringify({ ...data, id }), now, now],
+  );
+}
+
+async function updateResource(resource, id, patch) {
+  const table = resourceTables[resource];
+  if (!table) throw new Error('Unknown resource');
+  const [[row]] = await pool.query(`SELECT data FROM ${table} WHERE id = ?`, [id]);
+  if (!row) return null;
+  const current = parseJsonValue(row.data);
+  const next = { ...current, ...patch, id };
+  await pool.query(`UPDATE ${table} SET data = ?, updated_at = ? WHERE id = ?`, [JSON.stringify(next), Date.now(), id]);
+  return next;
+}
+
+async function deleteResource(resource, id) {
+  const table = resourceTables[resource];
+  if (!table) throw new Error('Unknown resource');
+  await pool.query(`DELETE FROM ${table} WHERE id = ?`, [id]);
+}
+
+const app = express();
+app.set('trust proxy', true);
+app.use(express.json({ limit: '12mb' }));
+
+app.get('/api/health', async (_req, res) => {
+  await pool.query('SELECT 1');
+  res.json({
+    ok: true,
+    serverTime: Date.now(),
+    services: {
+      mysqlConfigured: true,
+      mediaConfigured: true,
+      geminiConfigured: Boolean(aiClient),
+      googleAuthConfigured: Boolean(firebaseAuth),
+    },
+  });
+});
+
+app.post('/api/auth/register', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const displayName = String(req.body?.displayName || '').trim().slice(0, 255);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8 || password.length > 128) {
+    res.status(400).json({ error: 'ایمیل یا رمز عبور معتبر نیست.' });
+    return;
+  }
+  const uid = makeId('usr');
+  try {
+    await pool.query(
+      'INSERT INTO ym_auth_users(uid,email,password_hash,display_name,provider,email_verified,created_at,updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
+      [uid, email, hashPassword(password), displayName, 'local', Date.now(), Date.now()],
+    );
+    const token = await createSession(uid);
+    res.json({ token, user: await getAuthUser(uid) });
+  } catch (error) {
+    if (error?.code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'این ایمیل قبلاً ثبت شده است.' });
+      return;
+    }
+    throw error;
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const [[row]] = await pool.query('SELECT uid,password_hash FROM ym_auth_users WHERE email = ?', [email]);
+  if (!row || !verifyPassword(password, row.password_hash)) {
+    res.status(401).json({ error: 'ایمیل یا رمز عبور اشتباه است.' });
+    return;
+  }
+  const token = await createSession(row.uid);
+  res.json({ token, user: await getAuthUser(row.uid) });
+});
+
+app.post('/api/auth/google', async (req, res) => {
+  if (!firebaseAuth) {
+    res.status(503).json({ error: 'Google Auth پیکربندی نشده است.' });
+    return;
+  }
+  try {
+    const decoded = await firebaseAuth.verifyIdToken(String(req.body?.idToken || ''));
+    const uid = `google_${decoded.uid}`;
+    const email = String(decoded.email || '').toLowerCase();
+    const displayName = String(decoded.name || '').slice(0, 255);
+    await pool.query(
+      `INSERT INTO ym_auth_users(uid,email,password_hash,display_name,provider,email_verified,created_at,updated_at)
+       VALUES (?, ?, NULL, ?, 'google', 1, ?, ?)
+       ON DUPLICATE KEY UPDATE display_name = VALUES(display_name), updated_at = VALUES(updated_at)`,
+      [uid, email, displayName, Date.now(), Date.now()],
+    );
+    const token = await createSession(uid);
+    res.json({ token, user: await getAuthUser(uid) });
+  } catch {
+    res.status(401).json({ error: 'توکن گوگل معتبر نیست.' });
+  }
+});
+
+app.get('/api/auth/session', requireSession, async (req, res) => {
+  res.json({ user: await getAuthUser(req.localUser.uid) });
+});
+
+app.post('/api/auth/logout', requireSession, async (req, res) => {
+  const tokenHash = crypto.createHash('sha256').update(bearer(req)).digest('hex');
+  await pool.query('DELETE FROM ym_sessions WHERE token_hash = ?', [tokenHash]);
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/reset', (_req, res) => {
+  res.status(503).json({ error: 'بازیابی رمز عبور نیازمند سرویس ایمیل است.' });
+});
+
+app.get('/api/admin/status', async (_req, res) => {
+  const [[row]] = await pool.query('SELECT username FROM ym_admin_credentials WHERE username = ?', [ADMIN_USERNAME]);
+  res.json({ configured: Boolean(row), source: row ? 'env' : 'unclaimed', expectedUsername: ADMIN_USERNAME });
+});
+
+app.post('/api/admin/bootstrap', async (req, res) => {
+  const username = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
+  const [[existing]] = await pool.query('SELECT username FROM ym_admin_credentials WHERE username = ?', [username]);
+  if (existing) {
+    res.status(409).json({ error: 'حساب مدیر قبلاً پیکربندی شده است.' });
+    return;
+  }
+  if (username.length < 3 || username.length > 40 || password.length < 8 || password.length > 128) {
+    res.status(400).json({ error: 'نام کاربری یا رمز عبور نامعتبر است.' });
+    return;
+  }
+  await pool.query(
+    'INSERT INTO ym_admin_credentials(username,password_hash,must_change,updated_at) VALUES (?, ?, 0, ?)',
+    [username, hashPassword(password), Date.now()],
+  );
+  res.json({ token: signAdminToken(username), username, mustChangePassword: false });
+});
+
+app.post('/api/admin/login', async (req, res) => {
+  const username = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
+  const [[row]] = await pool.query(
+    'SELECT username,password_hash,must_change FROM ym_admin_credentials WHERE username = ?',
+    [username],
+  );
+  if (!row || !verifyPassword(password, row.password_hash)) {
+    res.status(401).json({ error: 'نام کاربری یا رمز عبور اشتباه است.' });
+    return;
+  }
+  res.json({
+    token: signAdminToken(username),
+    username,
+    mustChangePassword: Boolean(row.must_change),
+  });
+});
+
+app.post('/api/admin/change-password', requireAdmin, async (req, res) => {
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+  const [[row]] = await pool.query(
+    'SELECT password_hash FROM ym_admin_credentials WHERE username = ?',
+    [req.adminUser],
+  );
+  if (!row || !verifyPassword(currentPassword, row.password_hash)) {
+    res.status(403).json({ error: 'رمز فعلی صحیح نیست.' });
+    return;
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    res.status(400).json({ error: 'رمز عبور جدید نامعتبر است.' });
+    return;
+  }
+  await pool.query(
+    'UPDATE ym_admin_credentials SET password_hash = ?, must_change = 0, updated_at = ? WHERE username = ?',
+    [hashPassword(newPassword), Date.now(), req.adminUser],
+  );
+  res.json({ ok: true, mustChangePassword: false });
+});
+
+app.get('/api/admin/ai-config', requireAdmin, (_req, res) => {
+  res.json({ config: runtimeConfig, geminiConfigured: Boolean(aiClient), securityLogs: [] });
+});
+
+app.post('/api/admin/ai-config', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  if (typeof body.aiEnabled === 'boolean') runtimeConfig.aiEnabled = body.aiEnabled;
+  if (typeof body.visionEnabled === 'boolean') runtimeConfig.visionEnabled = body.visionEnabled;
+  if (typeof body.ddgEnabled === 'boolean') runtimeConfig.ddgEnabled = body.ddgEnabled;
+  if (typeof body.aiRateLimitPerMin === 'number') {
+    runtimeConfig.aiRateLimitPerMin = Math.min(120, Math.max(1, Math.round(body.aiRateLimitPerMin)));
+  }
+  if (typeof body.systemPromptOverride === 'string') {
+    runtimeConfig.systemPromptOverride = body.systemPromptOverride.slice(0, 1000);
+  }
+  await pool.query(
+    `INSERT INTO ym_runtime_config(config_key,config_value,updated_at) VALUES ('platform', ?, ?)
+     ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_at = VALUES(updated_at)`,
+    [JSON.stringify(runtimeConfig), Date.now()],
+  );
+  res.json({ ok: true, config: runtimeConfig });
+});
+
+app.get('/api/store/:resource', requireSession, async (req, res) => {
+  const rows = await listResource(req.params.resource, req.query);
+  if (rows === null) {
+    res.status(404).json({ error: 'منبع یافت نشد.' });
+    return;
+  }
+  res.json({ rows });
+});
+
+app.post('/api/store/:resource', requireSession, async (req, res) => {
+  const resource = req.params.resource;
+  if (!resourceTables[resource]) {
+    res.status(404).json({ error: 'منبع یافت نشد.' });
+    return;
+  }
+  const action = String(req.body?.action || '');
+  const id = String(req.body?.id || '').trim();
+  if (action === 'create' || action === 'upsert') {
+    const finalId = id || makeId(resource.slice(0, 3));
+    await upsertResource(resource, finalId, req.body?.data || {});
+    res.json({ id: finalId });
+    return;
+  }
+  if (action === 'update') {
+    const updated = await updateResource(resource, id, req.body?.data || {});
+    if (!updated) {
+      res.status(404).json({ error: 'رکورد یافت نشد.' });
+      return;
+    }
+    res.json({ ok: true });
+    return;
+  }
+  if (action === 'delete') {
+    await deleteResource(resource, id);
+    res.json({ ok: true });
+    return;
+  }
+  res.status(400).json({ error: 'عملیات نامعتبر است.' });
+});
+
+app.get('/api/media/status', requireSession, (_req, res) => {
+  res.json({ configured: true, bucket: 'local', uploadDir: UPLOAD_DIR });
+});
+
+app.get('/api/media', requireSession, async (_req, res) => {
+  const entries = await fs.readdir(UPLOAD_DIR, { withFileTypes: true });
+  const files = entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => ({ filename: entry.name, url: `/api/media/${encodeURIComponent(entry.name)}` }));
+  res.json({ files });
+});
+
+app.post('/api/media/upload', requireSession, async (req, res) => {
+  const dataBase64 = String(req.body?.dataBase64 || '');
+  const mimeType = String(req.body?.mimeType || '').toLowerCase();
+  const allowed = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/webm']);
+  const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4', 'video/webm': 'webm' };
+  if (!allowed.has(mimeType)) {
+    res.status(400).json({ error: 'فرمت فایل مجاز نیست.' });
+    return;
+  }
+  const buffer = Buffer.from(dataBase64, 'base64');
+  if (buffer.length < 1 || buffer.length > 8 * 1024 * 1024) {
+    res.status(400).json({ error: 'حجم فایل باید بین ۱ بایت تا ۸ مگابایت باشد.' });
+    return;
+  }
+  const scope = String(req.body?.scope || 'listing').replace(/[^a-zA-Z0-9_-]/g, '');
+  const filename = `${scope}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${extensions[mimeType]}`;
+  await fs.writeFile(path.join(UPLOAD_DIR, filename), buffer, { flag: 'wx' });
+  res.json({
+    url: `/api/media/${encodeURIComponent(filename)}`,
+    path: filename,
+    bucket: 'local',
+    mimeType,
+    size: buffer.length,
+  });
+});
+
+app.get('/api/media/:filename', async (req, res) => {
+  const filename = path.basename(String(req.params.filename));
+  const filePath = path.join(UPLOAD_DIR, filename);
+  if (!filePath.startsWith(UPLOAD_DIR)) {
+    res.status(400).json({ error: 'نام فایل نامعتبر است.' });
+    return;
+  }
+  res.sendFile(filePath, (error) => {
+    if (error && !res.headersSent) res.status(404).json({ error: 'فایل یافت نشد.' });
+  });
+});
+
+app.get('/api/ads', requireSession, async (_req, res) => {
+  const rows = await listResource('ads', { limit: 100 });
+  const now = Date.now();
+  res.json({ ads: rows.filter((row) => row.status === 'ACTIVE' && row.expiresAt > now), supabaseConfigured: true });
+});
+
+app.post('/api/ads', requireSession, async (req, res) => {
+  const id = makeId('ad');
+  const now = Date.now();
+  const durationHours = Math.min(720, Math.max(12, Number(req.body?.durationHours) || 72));
+  const ad = {
+    id,
+    sellerId: req.localUser.uid,
+    sellerName: String(req.body?.sellerName || '').slice(0, 120),
+    title: String(req.body?.title || '').slice(0, 140),
+    subtitle: String(req.body?.subtitle || '').slice(0, 220),
+    oemCode: String(req.body?.oemCode || '').slice(0, 60),
+    mediaUrl: String(req.body?.mediaUrl || ''),
+    mediaType: req.body?.mediaType === 'video' ? 'video' : 'image',
+    city: String(req.body?.city || 'تهران').slice(0, 60),
+    placement: req.body?.placement === 'SEARCH_SPONSORED' ? 'SEARCH_SPONSORED' : 'HOME_BANNER',
+    status: 'ACTIVE',
+    createdAt: now,
+    expiresAt: now + durationHours * 3600_000,
+  };
+  await upsertResource('ads', id, ad);
+  res.json({ ad });
+});
+
+app.delete('/api/ads/:id', requireSession, async (req, res) => {
+  await deleteResource('ads', req.params.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/ai/assist', requireSession, async (req, res) => {
+  if (!aiClient) {
+    res.status(503).json({ error: 'GEMINI_API_KEY تنظیم نشده است.' });
+    return;
+  }
+  const prompt = String(req.body?.prompt || '').trim();
+  if (!prompt) {
+    res.status(400).json({ error: 'prompt الزامی است.' });
+    return;
+  }
+  const response = await aiClient.models.generateContent({
+    model: 'models/gemini-3.5-flash-lite',
+    contents: prompt,
+  });
+  res.json({ text: response.text || '' });
+});
+
+app.post('/api/ai/structure-request', requireSession, async (req, res) => {
+  if (!aiClient) {
+    res.status(503).json({ error: 'GEMINI_API_KEY تنظیم نشده است.' });
+    return;
+  }
+  const freeText = String(req.body?.freeText || '').trim();
+  const response = await aiClient.models.generateContent({
+    model: 'models/gemini-3.5-flash-lite',
+    contents: `Extract JSON fields from this request: ${freeText}`,
+  });
+  res.json({ structured: JSON.parse(response.text || '{}') });
+});
+
+app.get('/api/search/ddg', requireSession, (_req, res) => {
+  res.status(503).json({ error: 'جست‌وجوی وب در نسخهٔ خودمیزبان غیرفعال است.' });
+});
+
+app.use((error, _req, res, _next) => {
+  console.error(error);
+  res.status(500).json({ error: 'خطای داخلی سرور.' });
+});
+
+app.listen(PORT, '127.0.0.1', () => {
+  console.log(`Yadakimoon API listening on 127.0.0.1:${PORT}`);
+});

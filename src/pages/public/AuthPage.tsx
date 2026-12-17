@@ -8,13 +8,14 @@ import {
   resendVerificationEmail,
   resetPasswordByEmail,
   signInWithGoogle,
+  type ConfirmationResult,
+  type LocalUser,
 } from '../../lib/firebase';
 import { createOrUpdateUserProfile } from '../../services/firestoreService';
 import type { UserProfile, UserRole } from '../../types/domain';
-import type { ConfirmationResult, User } from 'firebase/auth';
 
 interface AuthPageProps {
-  firebaseUser: User | null;
+  firebaseUser: LocalUser | null;
   existingProfile: UserProfile | null;
   onProfileSaved: () => Promise<void>;
   onLogout?: () => void;

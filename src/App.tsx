@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import { BrandLogo } from './components/BrandLogo';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/PWAWidgets';
@@ -7,7 +6,7 @@ import { SEED_CATEGORIES } from './data/seedCatalog';
 import { useDeviceShell } from './hooks/useDeviceShell';
 import { DesktopAppShell } from './layouts/desktop/DesktopAppShell';
 import { AndroidAppShell } from './layouts/mobile/AndroidAppShell';
-import { auth, logOut } from './lib/firebase';
+import { logOut, onAuthStateChanged, type LocalUser } from './lib/firebase';
 import { AIAssistantPanel } from './modules/ai-assistant/AIAssistantPanel';
 import { computeListingExpiry, isListingExpired } from './modules/listings/expiry';
 import { ROLE_CONFIGS } from './modules/navigation/roleMenus';
@@ -145,7 +144,7 @@ export default function App() {
   // Strict Firebase Auth & Profile Gate State
   const [authReady, setAuthReady] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<LocalUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [activeRoleTab, setActiveRoleTab] = useState('overview');
 
@@ -290,7 +289,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
+    const unsub = onAuthStateChanged((u) => {
       setFirebaseUser(u);
       setAuthReady(true);
       if (u) {

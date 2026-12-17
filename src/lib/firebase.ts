@@ -1,130 +1,125 @@
 import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
-  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
-  RecaptchaVerifier,
-  sendEmailVerification,
-  sendPasswordResetEmail,
   setPersistence,
-  signInWithEmailAndPassword,
-  signInWithPhoneNumber,
   signInWithPopup,
-  signOut,
-  type ConfirmationResult,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
-export const googleAuthProvider = new GoogleAuthProvider();
+const googleApp = initializeApp(firebaseConfig);
+const googleAuth = getAuth(googleApp);
+const googleProvider = new GoogleAuthProvider();
+void setPersistence(googleAuth, browserLocalPersistence).catch(() => {});
 
-void setPersistence(auth, browserLocalPersistence).catch(() => {});
-
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
+export interface LocalUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  phoneNumber: string | null;
+  providerData: Array<{ providerId: string; email: string | null }>;
 }
 
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
+export interface ConfirmationResult {
+  confirm(code: string): Promise<LocalUser>;
 }
 
-export function handleFirestoreError(
-  error: unknown,
-  operationType: OperationType,
-  path: string | null,
-): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+const TOKEN_KEY = 'ydk_local_session';
+const listeners = new Set<(user: LocalUser | null) => void>();
+
+function notify(user: LocalUser | null) {
+  listeners.forEach((listener) => listener(user));
 }
 
-export async function testConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      return false;
-    }
-    return true;
+function getToken(): string {
+  return localStorage.getItem(TOKEN_KEY) || '';
+}
+
+async function request(path: string, init: RequestInit = {}) {
+  const res = await fetch(path, init);
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(payload.error || `خطای سرور (${res.status})`);
+  return payload;
+}
+
+async function saveSession(token: string, user: LocalUser): Promise<LocalUser> {
+  localStorage.setItem(TOKEN_KEY, token);
+  notify(user);
+  return user;
+}
+
+export function onAuthStateChanged(callback: (user: LocalUser | null) => void): () => void {
+  listeners.add(callback);
+  const token = getToken();
+  if (!token) {
+    callback(null);
+    return () => listeners.delete(callback);
   }
+  void request('/api/auth/session', { headers: { Authorization: `Bearer ${token}` } })
+    .then((payload) => callback(payload.user as LocalUser))
+    .catch(() => {
+      localStorage.removeItem(TOKEN_KEY);
+      callback(null);
+    });
+  return () => listeners.delete(callback);
 }
 
-void testConnection();
-
-export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
-
-export async function registerWithEmail(email: string, password: string) {
-  const cred = await createUserWithEmailAndPassword(auth, email, password);
-  await sendEmailVerification(cred.user);
-  return cred;
+export async function registerWithEmail(email: string, password: string): Promise<LocalUser> {
+  const payload = await request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  return saveSession(payload.token, payload.user);
 }
 
-export const loginWithEmail = (email: string, password: string) =>
-  signInWithEmailAndPassword(auth, email, password);
-
-export const resetPasswordByEmail = (email: string) => sendPasswordResetEmail(auth, email);
-
-export const resendVerificationEmail = async () => {
-  if (auth.currentUser) {
-    await sendEmailVerification(auth.currentUser);
-  }
+export const loginWithEmail = async (email: string, password: string): Promise<LocalUser> => {
+  const payload = await request('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  return saveSession(payload.token, payload.user);
 };
 
-export async function requestPhoneOtp(
-  phoneNumber: string,
-  recaptchaContainerId: string,
-): Promise<ConfirmationResult> {
-  const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, {
-    size: 'invisible',
+export async function signInWithGoogle(): Promise<LocalUser> {
+  const credential = await signInWithPopup(googleAuth, googleProvider);
+  const idToken = await credential.user.getIdToken();
+  const payload = await request('/api/auth/google', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken }),
   });
-  return signInWithPhoneNumber(auth, phoneNumber, verifier);
+  return saveSession(payload.token, payload.user);
 }
 
-export const logOut = () => signOut(auth);
+export async function resetPasswordByEmail(_email: string): Promise<void> {
+  throw new Error('بازیابی رمز عبور در این نسخهٔ خودمیزبان غیرفعال است.');
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  return;
+}
+
+export async function requestPhoneOtp(_phoneNumber: string, _recaptchaContainerId: string): Promise<ConfirmationResult> {
+  throw new Error('ورود با شماره تلفن در نسخهٔ خودمیزبان غیرفعال است.');
+}
+
+export async function logOut(): Promise<void> {
+  const token = getToken();
+  if (token) {
+    await request('/api/auth/logout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => {});
+  }
+  localStorage.removeItem(TOKEN_KEY);
+  notify(null);
+}
 
 export async function getFirebaseAuthHeaders(): Promise<Record<string, string>> {
-  const user = auth.currentUser;
-  if (!user) return {};
-  const token = await user.getIdToken();
-  return { Authorization: `Bearer ${token}` };
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
