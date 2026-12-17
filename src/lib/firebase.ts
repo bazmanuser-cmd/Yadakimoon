@@ -36,6 +36,7 @@ const TOKEN_KEY = 'ydk_local_session';
 const GOOGLE_REDIRECT_KEY = 'ydk_google_redirect_pending';
 const API_BASE_URL = window.location.origin;
 const listeners = new Set<(user: LocalUser | null) => void>();
+let googleRedirectCompletionPromise: Promise<LocalUser | null> | null = null;
 
 function notify(user: LocalUser | null) {
   listeners.forEach((listener) => listener(user));
@@ -62,6 +63,49 @@ async function saveSession(
   return user;
 }
 
+async function completeGoogleRedirect(): Promise<LocalUser | null> {
+  if (googleRedirectCompletionPromise) return googleRedirectCompletionPromise;
+
+  googleRedirectCompletionPromise = (async () => {
+    await googleAuth.authStateReady();
+    let redirectUser = googleAuth.currentUser;
+
+    if (!redirectUser) {
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const redirectResult = await Promise.race([
+          getRedirectResult(googleAuth),
+          new Promise<null>((resolve) => {
+            timeoutId = setTimeout(() => resolve(null), 3000);
+          }),
+        ]);
+        redirectUser = redirectResult?.user ?? googleAuth.currentUser;
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
+    }
+
+    if (!redirectUser) {
+      for (let attempt = 0; attempt < 10 && !redirectUser; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        redirectUser = googleAuth.currentUser;
+      }
+    }
+
+    if (!redirectUser) return null;
+    const idToken = await redirectUser.getIdToken();
+    const payload = await request('/api/auth/google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    });
+    await saveSession(payload.token, payload.user, false);
+    return payload.user as LocalUser;
+  })();
+
+  return googleRedirectCompletionPromise;
+}
+
 export function onAuthStateChanged(callback: (user: LocalUser | null) => void): () => void {
   listeners.add(callback);
   const token = getToken();
@@ -79,33 +123,21 @@ export function onAuthStateChanged(callback: (user: LocalUser | null) => void): 
       }
     }
 
-    try {
-      await googleAuth.authStateReady();
-      const redirectResult = await getRedirectResult(googleAuth);
-      let redirectUser = redirectResult?.user ?? googleAuth.currentUser;
-      if (!redirectUser && googleRedirectPending) {
-        for (let attempt = 0; attempt < 10 && !redirectUser; attempt += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          redirectUser = googleAuth.currentUser;
+    if (googleRedirectPending) {
+      try {
+        const localUser = await completeGoogleRedirect();
+        if (localUser) {
+          callback(localUser);
+          return;
         }
+      } catch (error) {
+        console.error('Google redirect completion failed:', error);
+        localStorage.removeItem(TOKEN_KEY);
+      } finally {
+        localStorage.removeItem(GOOGLE_REDIRECT_KEY);
       }
-      if (redirectUser) {
-        const idToken = await redirectUser.getIdToken();
-        const payload = await request('/api/auth/google', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-        });
-        await saveSession(payload.token, payload.user, false);
-        callback(payload.user as LocalUser);
-        return;
-      }
-    } catch (error) {
-      console.error('Google redirect completion failed:', error);
-      localStorage.removeItem(TOKEN_KEY);
-    } finally {
-      localStorage.removeItem(GOOGLE_REDIRECT_KEY);
     }
+
     callback(null);
   })();
   return () => listeners.delete(callback);
