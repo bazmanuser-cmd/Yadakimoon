@@ -50,9 +50,13 @@ async function request(path: string, init: RequestInit = {}) {
   return payload;
 }
 
-async function saveSession(token: string, user: LocalUser): Promise<LocalUser> {
+async function saveSession(
+  token: string,
+  user: LocalUser,
+  shouldNotify = true,
+): Promise<LocalUser> {
   localStorage.setItem(TOKEN_KEY, token);
-  notify(user);
+  if (shouldNotify) notify(user);
   return user;
 }
 
@@ -81,7 +85,8 @@ export function onAuthStateChanged(callback: (user: LocalUser | null) => void): 
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ idToken }),
         });
-        await saveSession(payload.token, payload.user);
+        await saveSession(payload.token, payload.user, false);
+        callback(payload.user as LocalUser);
         return;
       }
     } catch {

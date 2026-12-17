@@ -295,13 +295,16 @@ export default function App() {
       if (u) {
         setProfileLoading(true);
         void loadAuthenticatedUserData(u.uid);
+        if (window.location.pathname === '/auth') {
+          navigate('dashboard');
+        }
       } else {
         setProfileLoading(false);
         resetAllMarketplaceData();
       }
     });
     return () => unsub();
-  }, [loadAuthenticatedUserData, resetAllMarketplaceData]);
+  }, [loadAuthenticatedUserData, navigate, resetAllMarketplaceData]);
 
   const handleLogout = useCallback(() => {
     void logOut();
