@@ -3,8 +3,9 @@ import {
   browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
+  getRedirectResult,
   setPersistence,
-  signInWithPopup,
+  signInWithRedirect,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -53,16 +54,36 @@ async function saveSession(token: string, user: LocalUser): Promise<LocalUser> {
 export function onAuthStateChanged(callback: (user: LocalUser | null) => void): () => void {
   listeners.add(callback);
   const token = getToken();
-  if (!token) {
-    callback(null);
-    return () => listeners.delete(callback);
-  }
-  void request('/api/auth/session', { headers: { Authorization: `Bearer ${token}` } })
-    .then((payload) => callback(payload.user as LocalUser))
-    .catch(() => {
+  void (async () => {
+    if (token) {
+      try {
+        const payload = await request('/api/auth/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        callback(payload.user as LocalUser);
+        return;
+      } catch {
+        localStorage.removeItem(TOKEN_KEY);
+      }
+    }
+
+    try {
+      const redirectResult = await getRedirectResult(googleAuth);
+      if (redirectResult) {
+        const idToken = await redirectResult.user.getIdToken();
+        const payload = await request('/api/auth/google', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        });
+        await saveSession(payload.token, payload.user);
+        return;
+      }
+    } catch {
       localStorage.removeItem(TOKEN_KEY);
-      callback(null);
-    });
+    }
+    callback(null);
+  })();
   return () => listeners.delete(callback);
 }
 
@@ -84,15 +105,8 @@ export const loginWithEmail = async (email: string, password: string): Promise<L
   return saveSession(payload.token, payload.user);
 };
 
-export async function signInWithGoogle(): Promise<LocalUser> {
-  const credential = await signInWithPopup(googleAuth, googleProvider);
-  const idToken = await credential.user.getIdToken();
-  const payload = await request('/api/auth/google', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken }),
-  });
-  return saveSession(payload.token, payload.user);
+export async function signInWithGoogle(): Promise<void> {
+  await signInWithRedirect(googleAuth, googleProvider);
 }
 
 export async function resetPasswordByEmail(_email: string): Promise<void> {

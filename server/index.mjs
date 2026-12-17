@@ -408,6 +408,10 @@ app.post('/api/auth/google', async (req, res) => {
   }
 });
 
+app.get('/api/auth/me', requireSession, async (req, res) => {
+  res.json({ user: await getAuthUser(req.localUser.uid) });
+});
+
 app.get('/api/auth/session', requireSession, async (req, res) => {
   res.json({ user: await getAuthUser(req.localUser.uid) });
 });
