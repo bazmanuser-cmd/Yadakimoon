@@ -31,6 +31,24 @@ const admin = getApps().length ? getApps()[0] : initializeApp({ projectId: GOOGL
 const firebaseAuth = GOOGLE_PROJECT_ID ? getAuth(admin) : null;
 const aiClient = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
 
+async function generateGeminiText(prompt) {
+  if (!aiClient) throw new Error('GEMINI_API_KEY is not configured');
+  let timer;
+  try {
+    return await Promise.race([
+      aiClient.models.generateContent({
+        model: 'models/gemini-3.5-flash-lite',
+        contents: prompt,
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Gemini request timed out')), 30_000);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const pool = mysql.createPool({
   host: DB_HOST,
   port: DB_PORT,
@@ -625,11 +643,13 @@ app.post('/api/ai/assist', requireSession, async (req, res) => {
     res.status(400).json({ error: 'prompt الزامی است.' });
     return;
   }
-  const response = await aiClient.models.generateContent({
-    model: 'models/gemini-3.5-flash-lite',
-    contents: prompt,
-  });
-  res.json({ text: response.text || '' });
+  try {
+    const response = await generateGeminiText(prompt);
+    res.json({ text: response.text || '' });
+  } catch (error) {
+    console.error('Gemini assist failed:', error instanceof Error ? error.message : error);
+    res.status(502).json({ error: 'خطا در ارتباط با Gemini.' });
+  }
 });
 
 app.post('/api/ai/structure-request', requireSession, async (req, res) => {
@@ -638,11 +658,13 @@ app.post('/api/ai/structure-request', requireSession, async (req, res) => {
     return;
   }
   const freeText = String(req.body?.freeText || '').trim();
-  const response = await aiClient.models.generateContent({
-    model: 'models/gemini-3.5-flash-lite',
-    contents: `Extract JSON fields from this request: ${freeText}`,
-  });
-  res.json({ structured: JSON.parse(response.text || '{}') });
+  try {
+    const response = await generateGeminiText(`Extract JSON fields from this request: ${freeText}`);
+    res.json({ structured: JSON.parse(response.text || '{}') });
+  } catch (error) {
+    console.error('Gemini structure failed:', error instanceof Error ? error.message : error);
+    res.status(502).json({ error: 'خطا در ارتباط با Gemini.' });
+  }
 });
 
 app.get('/api/search/ddg', requireSession, (_req, res) => {
