@@ -5,6 +5,7 @@ export interface LocalUser {
   emailVerified: boolean;
   phoneNumber: string | null;
   providerData: Array<{ providerId: string; email: string | null }>;
+  verificationEmailSent?: boolean;
 }
 
 export interface ConfirmationResult {
@@ -90,7 +91,8 @@ export async function registerWithEmail(email: string, password: string): Promis
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
   });
-  return saveSession(payload.token, payload.user);
+  const user = await saveSession(payload.token, payload.user);
+  return { ...user, verificationEmailSent: Boolean(payload.verificationEmailSent) };
 }
 
 export const loginWithEmail = async (email: string, password: string): Promise<LocalUser> => {
@@ -140,7 +142,12 @@ export async function resetPasswordByEmail(_email: string): Promise<void> {
 }
 
 export async function resendVerificationEmail(): Promise<void> {
-  return;
+  const token = getToken();
+  if (!token) throw new Error('برای ارسال ایمیل تأیید ابتدا وارد شوید.');
+  await request('/api/auth/send-verification', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
 }
 
 export async function requestPhoneOtp(_phoneNumber: string, _recaptchaContainerId: string): Promise<ConfirmationResult> {

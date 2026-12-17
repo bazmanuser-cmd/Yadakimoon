@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, KeyRound, LogOut, Mail, Moon, Phone, ShieldCheck, Sun, UserCheck } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import {
@@ -43,6 +43,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const token = new URLSearchParams(window.location.search).get('verify');
+    if (!token) return;
+    void fetch(`/api/auth/verify-email?token=${encodeURIComponent(token)}`)
+      .then(async (res) => {
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(payload.error || 'تأیید ایمیل ناموفق بود.');
+        setStatusMsg('ایمیل شما با موفقیت تأیید شد.');
+      })
+      .catch((err) => setErrorMsg(err instanceof Error ? err.message : 'تأیید ایمیل ناموفق بود.'));
+  }, []);
 
   // Role onboarding fields once signed in
   const [role, setRole] = useState<UserRole>(existingProfile?.role ?? 'PRIVATE_CUSTOMER');
@@ -98,7 +110,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       if (emailMode === 'REGISTER') {
         const user = await registerWithEmail(email.trim(), password);
         onAuthenticated?.(user);
-        setStatusMsg('ثبت‌نام انجام شد و ایمیل تأیید برای شما ارسال گردید. لطفاً ایمیل خود را تأیید کنید.');
+        setStatusMsg(
+          user.verificationEmailSent
+            ? 'ثبت‌نام انجام شد و ایمیل تأیید برای شما ارسال گردید.'
+            : 'ثبت‌نام انجام شد. ارسال ایمیل تأیید نیازمند تنظیم SMTP در سرور است.',
+        );
       } else {
         const user = await loginWithEmail(email.trim(), password);
         onAuthenticated?.(user);
@@ -426,7 +442,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 <span>برای فعال‌سازی کامل ثبت آگهی و درخواست خرید، ایمیل خود را تأیید کنید.</span>
                 <button
                   type="button"
-                  onClick={() => void resendVerificationEmail().then(() => setStatusMsg('ایمیل تأیید مجدداً ارسال شد.'))}
+                  onClick={() =>
+                    void resendVerificationEmail()
+                      .then(() => setStatusMsg('ایمیل تأیید مجدداً ارسال شد.'))
+                      .catch((err) => setErrorMsg(err instanceof Error ? err.message : 'ارسال ایمیل ناموفق بود.'))
+                  }
                   className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold shrink-0"
                 >
                   ارسال مجدد تأیید

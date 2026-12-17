@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import mysql from 'mysql2/promise';
+import nodemailer from 'nodemailer';
 import { GoogleGenAI } from '@google/genai';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +22,14 @@ const UPLOAD_DIR = process.env.UPLOAD_DIR || '/var/www/yadakimoon/uploads';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || '';
 const GOOGLE_PROJECT_ID = process.env.GOOGLE_PROJECT_ID?.trim() || '';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'models/gemini-3.5-flash-lite';
+const SMTP_HOST = process.env.SMTP_HOST?.trim() || '';
+const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
+const SMTP_SECURE = process.env.SMTP_SECURE === 'true';
+const SMTP_USER = process.env.SMTP_USER?.trim() || '';
+const SMTP_PASS = process.env.SMTP_PASS || '';
+const SMTP_FROM = process.env.SMTP_FROM?.trim() || 'Yadakimoon <noreply@localhost>';
+const APP_URL = (process.env.APP_URL?.trim() || 'http://94.184.11.210').replace(/\/+$/, '');
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME?.trim() || 'admin';
 const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD?.trim() || '';
 
@@ -51,7 +60,7 @@ async function generateGeminiText(prompt) {
   try {
     return await Promise.race([
       aiClient.models.generateContent({
-        model: 'models/gemini-3.5-flash-lite',
+        model: GEMINI_MODEL,
         contents: prompt,
       }),
       new Promise((_, reject) => {
@@ -60,6 +69,18 @@ async function generateGeminiText(prompt) {
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+  }
+
+  function geminiErrorMessage(error) {
+    const status = Number(error?.status || error?.code || 0);
+    if (status === 403) {
+      return 'کلید Gemini مجاز به مدل یا API فعلی نیست. GEMINI_API_KEY و GEMINI_MODEL را در .env بررسی کنید.';
+    }
+    if (status === 429) return 'سقف درخواست Gemini پر شده است. کمی بعد تلاش کنید.';
+    if (error instanceof Error && error.message.includes('timed out')) {
+      return 'درخواست Gemini بیش از حد طول کشید.';
+    }
+    return 'خطا در ارتباط با Gemini.';
   }
 }
 
@@ -123,6 +144,13 @@ const schemaStatements = [
     config_value JSON NOT NULL,
     updated_at BIGINT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS ym_email_verifications (
+    uid VARCHAR(128) PRIMARY KEY,
+    token_hash CHAR(64) NOT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    INDEX idx_email_verification_expiry (expires_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
 for (const table of Object.values(resourceTables)) {
@@ -163,6 +191,34 @@ function verifyPassword(password, stored) {
   const actual = crypto.scryptSync(password, salt, 64);
   const expectedBuffer = Buffer.from(expected, 'hex');
   return actual.length === expectedBuffer.length && crypto.timingSafeEqual(actual, expectedBuffer);
+}
+
+async function sendVerificationEmail(uid, email) {
+  if (!SMTP_HOST) return false;
+  const token = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const now = Date.now();
+  await pool.query(
+    `INSERT INTO ym_email_verifications(uid,token_hash,expires_at,created_at)
+     VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE token_hash = VALUES(token_hash), expires_at = VALUES(expires_at), created_at = VALUES(created_at)`,
+    [uid, tokenHash, now + 24 * 3600_000, now],
+  );
+  const transport = nodemailer.createTransport({
+    host: SMTP_HOST,
+    port: SMTP_PORT,
+    secure: SMTP_SECURE,
+    auth: SMTP_USER && SMTP_PASS ? { user: SMTP_USER, pass: SMTP_PASS } : undefined,
+  });
+  const verifyUrl = `${APP_URL}/auth?verify=${encodeURIComponent(token)}`;
+  await transport.sendMail({
+    from: SMTP_FROM,
+    to: email,
+    subject: 'تأیید ایمیل حساب یدکیمون',
+    text: `برای تأیید ایمیل حساب یدکیمون، این لینک را باز کنید:\n${verifyUrl}\nاین لینک تا ۲۴ ساعت معتبر است.`,
+    html: `<div dir="rtl" style="font-family:Tahoma,sans-serif"><p>برای تأیید ایمیل حساب یدکیمون، روی دکمه زیر کلیک کنید.</p><p><a href="${verifyUrl}" style="background:#f59e0b;color:#0f172a;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold">تأیید ایمیل</a></p><p>این لینک تا ۲۴ ساعت معتبر است.</p></div>`,
+  });
+  return true;
 }
 
 function signSession(uid) {
@@ -559,11 +615,21 @@ app.post('/api/auth/register', async (req, res) => {
   const uid = makeId('usr');
   try {
     await pool.query(
-      'INSERT INTO ym_auth_users(uid,email,password_hash,display_name,provider,email_verified,created_at,updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
+      'INSERT INTO ym_auth_users(uid,email,password_hash,display_name,provider,email_verified,created_at,updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
       [uid, email, hashPassword(password), displayName, 'local', Date.now(), Date.now()],
     );
     const token = await createSession(uid);
-    res.json({ token, user: await getAuthUser(uid) });
+    let verificationEmailSent = false;
+    try {
+      verificationEmailSent = await sendVerificationEmail(uid, email);
+    } catch (error) {
+      console.error('Verification email failed:', error instanceof Error ? error.message : error);
+    }
+    res.json({
+      token,
+      user: await getAuthUser(uid),
+      verificationEmailSent,
+    });
   } catch (error) {
     if (error?.code === 'ER_DUP_ENTRY') {
       res.status(409).json({ error: 'این ایمیل قبلاً ثبت شده است.' });
@@ -654,6 +720,48 @@ app.post('/api/auth/logout', requireSession, async (req, res) => {
   const tokenHash = crypto.createHash('sha256').update(bearer(req)).digest('hex');
   await pool.query('DELETE FROM ym_sessions WHERE token_hash = ?', [tokenHash]);
   res.json({ ok: true });
+});
+
+app.post('/api/auth/send-verification', requireSession, async (req, res) => {
+  const user = await getAuthUser(req.localUser.uid);
+  if (!user || user.emailVerified) {
+    res.status(400).json({ error: 'ایمیل این حساب قبلاً تأیید شده است.' });
+    return;
+  }
+  try {
+    const sent = await sendVerificationEmail(user.uid, user.email);
+    if (!sent) {
+      res.status(503).json({ error: 'SMTP پیکربندی نشده است.' });
+      return;
+    }
+    res.json({ ok: true, sent: true });
+  } catch (error) {
+    console.error('Verification email failed:', error instanceof Error ? error.message : error);
+    res.status(502).json({ error: 'ارسال ایمیل تأیید ناموفق بود.' });
+  }
+});
+
+app.get('/api/auth/verify-email', async (req, res) => {
+  const token = String(req.query.token || '').trim();
+  if (!token) {
+    res.status(400).json({ error: 'توکن تأیید الزامی است.' });
+    return;
+  }
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const [[row]] = await pool.query(
+    'SELECT uid FROM ym_email_verifications WHERE token_hash = ? AND expires_at > ?',
+    [tokenHash, Date.now()],
+  );
+  if (!row) {
+    res.status(400).json({ error: 'لینک تأیید نامعتبر یا منقضی شده است.' });
+    return;
+  }
+  await pool.query('UPDATE ym_auth_users SET email_verified = 1, updated_at = ? WHERE uid = ?', [
+    Date.now(),
+    row.uid,
+  ]);
+  await pool.query('DELETE FROM ym_email_verifications WHERE uid = ?', [row.uid]);
+  res.json({ ok: true, verified: true });
 });
 
 app.post('/api/auth/reset', (_req, res) => {
@@ -923,7 +1031,7 @@ ${JSON.stringify(toolResults)}
     });
   } catch (error) {
     console.error('Gemini assist failed:', error instanceof Error ? error.message : error);
-    res.status(502).json({ error: 'خطا در ارتباط با Gemini.' });
+    res.status(502).json({ error: geminiErrorMessage(error) });
   }
 }
 
@@ -964,12 +1072,68 @@ app.post('/api/ai/structure-request', requireSession, async (req, res) => {
     res.json({ structured: JSON.parse(response.text || '{}') });
   } catch (error) {
     console.error('Gemini structure failed:', error instanceof Error ? error.message : error);
-    res.status(502).json({ error: 'خطا در ارتباط با Gemini.' });
+    res.status(502).json({ error: geminiErrorMessage(error) });
   }
 });
 
-app.get('/api/search/ddg', requireSession, (_req, res) => {
-  res.status(503).json({ error: 'جست‌وجوی وب در نسخهٔ خودمیزبان غیرفعال است.' });
+app.get('/api/search/ddg', requireSession, async (req, res) => {
+  const query = String(req.query.q || '').trim().slice(0, 180);
+  if (!query) {
+    res.status(400).json({ error: 'عبارت جست‌وجو الزامی است.' });
+    return;
+  }
+  const directSearchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`;
+  try {
+    let timeoutId;
+    const response = await Promise.race([
+      fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; Yadakimoon/1.0)',
+          Accept: 'text/html',
+        },
+      }),
+      new Promise((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('DuckDuckGo request timed out')), 10_000);
+      }),
+    ]);
+    if (timeoutId) clearTimeout(timeoutId);
+    if (!response.ok) {
+      res.status(502).json({
+        error: 'جست‌وجوی وب در حال حاضر در دسترس نیست.',
+        directSearchUrl,
+      });
+      return;
+    }
+    const html = await response.text();
+    const results = [];
+    const linkPattern = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    for (const match of html.matchAll(linkPattern)) {
+      let rawUrl = match[1].replaceAll('&amp;', '&');
+      try {
+        const parsed = new URL(rawUrl, 'https://duckduckgo.com');
+        const uddg = parsed.searchParams.get('uddg');
+        rawUrl = uddg || parsed.toString();
+      } catch {
+        continue;
+      }
+      const safeUrl = sanitizeHttpUrl(rawUrl);
+      if (!safeUrl) continue;
+      const title = match[2].replace(/<[^>]+>/g, '').replaceAll('&amp;', '&').trim();
+      if (title) results.push({ title, url: safeUrl });
+      if (results.length >= 8) break;
+    }
+    res.json({
+      results,
+      directSearchUrl,
+      disclaimer: 'نتایج از DuckDuckGo دریافت شده‌اند و برای تصمیم فنی باید با منابع رسمی تطبیق داده شوند.',
+    });
+  } catch (error) {
+    console.error('DuckDuckGo search failed:', error instanceof Error ? error.message : error);
+    res.status(502).json({
+      error: 'جست‌وجوی وب در حال حاضر در دسترس نیست.',
+      directSearchUrl,
+    });
+  }
 });
 
 app.use((error, _req, res, _next) => {
