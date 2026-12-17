@@ -1,6 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { ProxyAgent, fetch as undiciFetch } from 'undici';
@@ -8,7 +6,7 @@ import { SocksProxyAgent } from 'socks-proxy-agent';
 import nodeFetch from 'node-fetch';
 
 const envFile = process.env.ENV_FILE || '/var/www/yadakimoon/.env';
-if (fs.existsSync(envFile)) dotenv.config({ path: envFile });
+if (fs.existsSync(envFile)) dotenv.config({ path: envFile, quiet: true });
 
 const apiKey = process.env.GEMINI_API_KEY?.trim();
 const model = process.env.GEMINI_MODEL?.trim() || 'models/gemini-2.5-flash-lite';

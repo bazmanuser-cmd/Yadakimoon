@@ -121,7 +121,15 @@ async function generateGeminiText(prompt) {
 
 function proxyErrorMessage(error) {
   const message = error instanceof Error ? error.message : String(error);
+  const cause = error?.cause;
+  const causeMessage = cause instanceof Error ? cause.message : String(cause || '');
+  if (GEMINI_PROXY_URL && error instanceof TypeError) {
+    return 'اتصال به پروکسی Gemini ناموفق بود. GEMINI_PROXY_URL و دسترسی خروجی را بررسی کنید.';
+  }
   if (/proxy|socks|tunnel|ECONNREFUSED|ENOTFOUND|ETIMEDOUT/i.test(message)) {
+    return 'اتصال به پروکسی Gemini ناموفق بود. GEMINI_PROXY_URL و دسترسی خروجی را بررسی کنید.';
+  }
+  if (/proxy|socks|tunnel|ECONNREFUSED|ENOTFOUND|ETIMEDOUT/i.test(causeMessage)) {
     return 'اتصال به پروکسی Gemini ناموفق بود. GEMINI_PROXY_URL و دسترسی خروجی را بررسی کنید.';
   }
   return '';
