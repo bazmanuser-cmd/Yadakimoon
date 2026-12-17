@@ -17,6 +17,7 @@ import type { UserProfile, UserRole } from '../../types/domain';
 interface AuthPageProps {
   firebaseUser: LocalUser | null;
   existingProfile: UserProfile | null;
+  onAuthenticated?: (user: LocalUser) => void;
   onProfileSaved: () => Promise<void>;
   onLogout?: () => void;
   darkMode?: boolean;
@@ -26,6 +27,7 @@ interface AuthPageProps {
 export const AuthPage: React.FC<AuthPageProps> = ({
   firebaseUser,
   existingProfile,
+  onAuthenticated,
   onProfileSaved,
   onLogout,
   darkMode,
@@ -93,10 +95,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setStatusMsg('');
     try {
       if (emailMode === 'REGISTER') {
-        await registerWithEmail(email.trim(), password);
+        const user = await registerWithEmail(email.trim(), password);
+        onAuthenticated?.(user);
         setStatusMsg('ثبت‌نام انجام شد و ایمیل تأیید برای شما ارسال گردید. لطفاً ایمیل خود را تأیید کنید.');
       } else {
-        await loginWithEmail(email.trim(), password);
+        const user = await loginWithEmail(email.trim(), password);
+        onAuthenticated?.(user);
         setStatusMsg('ورود با ایمیل انجام شد.');
       }
     } catch (err) {

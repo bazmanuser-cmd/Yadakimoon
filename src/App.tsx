@@ -288,6 +288,17 @@ export default function App() {
     [loadMarketplaceCatalog, loadSupabaseAdsAndStatus],
   );
 
+  const handleAuthenticated = useCallback(
+    (user: LocalUser) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      setProfileLoading(true);
+      void loadAuthenticatedUserData(user.uid);
+      navigate('dashboard');
+    },
+    [loadAuthenticatedUserData, navigate],
+  );
+
   useEffect(() => {
     const unsub = onAuthStateChanged((u) => {
       setFirebaseUser(u);
@@ -531,6 +542,7 @@ export default function App() {
           <AuthPage
             firebaseUser={firebaseUser}
             existingProfile={userProfile}
+            onAuthenticated={handleAuthenticated}
             onProfileSaved={async () => {
               if (firebaseUser) {
                 await loadAuthenticatedUserData(firebaseUser.uid);
@@ -870,6 +882,7 @@ export default function App() {
         <AuthPage
           firebaseUser={firebaseUser}
           existingProfile={userProfile}
+          onAuthenticated={handleAuthenticated}
           onProfileSaved={async () => {
             await loadAuthenticatedUserData(firebaseUser.uid);
             setActiveRoleTab('overview');
