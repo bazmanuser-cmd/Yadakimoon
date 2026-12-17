@@ -6,7 +6,7 @@ import { SEED_CATEGORIES } from './data/seedCatalog';
 import { useDeviceShell } from './hooks/useDeviceShell';
 import { DesktopAppShell } from './layouts/desktop/DesktopAppShell';
 import { AndroidAppShell } from './layouts/mobile/AndroidAppShell';
-import { logOut, onAuthStateChanged, type LocalUser } from './lib/firebase';
+import { logOut, onAuthStateChanged, type LocalUser } from './lib/localAuth';
 import { AIAssistantPanel } from './modules/ai-assistant/AIAssistantPanel';
 import { computeListingExpiry, isListingExpired } from './modules/listings/expiry';
 import { ROLE_CONFIGS } from './modules/navigation/roleMenus';
@@ -51,13 +51,13 @@ import {
   submitReport,
   submitSellerOffer,
   updateOfferStatus,
-} from './services/firestoreService';
+} from './services/dataService';
 import {
   createPromotionalAd,
   deletePromotionalAd,
   fetchPromotionalAds,
-  fetchSupabaseStatus,
-} from './services/supabaseMediaService';
+  fetchMediaStatus,
+} from './services/localMediaService';
 import type {
   Category,
   ChatMessage,
@@ -141,15 +141,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  // Strict Firebase Auth & Profile Gate State
+  // Strict YadakimoonAuth Auth & Profile Gate State
   const [authReady, setAuthReady] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<LocalUser | null>(null);
+  const [yadakimoonAuthUser, setYadakimoonAuthUser] = useState<LocalUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [activeRoleTab, setActiveRoleTab] = useState('overview');
 
-  // Supabase Media & Promotional Ads State
-  const [supabaseConfigured, setSupabaseConfigured] = useState(false);
+  // YadakimoonMedia Media & Promotional Ads State
+  const [mediaConfigured, setYadakimoonMediaConfigured] = useState(false);
   const [ads, setAds] = useState<PromotionalAd[]>([]);
 
   // Live Firestore Marketplace Datasets (zero fake/demo rows)
@@ -169,16 +169,25 @@ export default function App() {
 
   // Shared Search & Detail Navigation State
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchMode, setSearchMode] = useState<'INTERNAL' | 'DDG'>('INTERNAL');
+  const [searchMode, setSearchMode] = useState<'INTERNAL' | 'WEB'>('INTERNAL');
   const [searchCategoryId, setSearchCategoryId] = useState('');
   const [selectedPart, setSelectedPart] = useState<Part | null>(null);
   const [selectedListing, setSelectedListing] = useState<Listing | null>(null);
   const [selectedSeller, setSelectedSeller] = useState<UserProfile | null>(null);
 
+  useEffect(() => {
+    if (route !== 'search') return;
+    const query = new URLSearchParams(window.location.search).get('q')?.trim();
+    if (query) {
+      setSearchQuery(query);
+      setSearchMode('WEB');
+    }
+  }, [route]);
+
   const resetAllMarketplaceData = useCallback(() => {
     setUserProfile(null);
     setAds([]);
-    setSupabaseConfigured(false);
+    setYadakimoonMediaConfigured(false);
     setParts([]);
     setListings([]);
     setSellers([]);
@@ -215,18 +224,18 @@ export default function App() {
     }
   }, []);
 
-  const loadSupabaseAdsAndStatus = useCallback(async () => {
+  const loadYadakimoonMediaAdsAndStatus = useCallback(async () => {
     try {
       const [adsRes, statusRes] = await Promise.allSettled([
         fetchPromotionalAds(),
-        fetchSupabaseStatus(),
+        fetchMediaStatus(),
       ]);
       if (adsRes.status === 'fulfilled') {
         setAds(adsRes.value.ads);
-        setSupabaseConfigured(adsRes.value.supabaseConfigured);
+        setYadakimoonMediaConfigured(adsRes.value.mediaConfigured);
       }
       if (statusRes.status === 'fulfilled') {
-        setSupabaseConfigured(statusRes.value.configured);
+        setYadakimoonMediaConfigured(statusRes.value.configured);
       }
     } catch {
       // ignore transient error
@@ -241,7 +250,7 @@ export default function App() {
         setUserProfile(prof);
         if (!prof) return;
 
-        await Promise.allSettled([loadMarketplaceCatalog(), loadSupabaseAdsAndStatus()]);
+        await Promise.allSettled([loadMarketplaceCatalog(), loadYadakimoonMediaAdsAndStatus()]);
 
         const [favRes, notifRes, convRes] = await Promise.allSettled([
           fetchUserFavorites(uid),
@@ -285,12 +294,12 @@ export default function App() {
         setProfileLoading(false);
       }
     },
-    [loadMarketplaceCatalog, loadSupabaseAdsAndStatus],
+    [loadMarketplaceCatalog, loadYadakimoonMediaAdsAndStatus],
   );
 
   const handleAuthenticated = useCallback(
     (user: LocalUser) => {
-      setFirebaseUser(user);
+      setYadakimoonAuthUser(user);
       setAuthReady(true);
       setProfileLoading(true);
       void loadAuthenticatedUserData(user.uid);
@@ -301,7 +310,7 @@ export default function App() {
 
   useEffect(() => {
     const unsub = onAuthStateChanged((u) => {
-      setFirebaseUser(u);
+      setYadakimoonAuthUser(u);
       setAuthReady(true);
       if (u) {
         setProfileLoading(true);
@@ -323,11 +332,11 @@ export default function App() {
     navigate('home');
   }, [navigate, resetAllMarketplaceData]);
 
-  // Authenticated Firestore & Supabase Handlers
+  // Authenticated Firestore & YadakimoonMedia Handlers
   const handleCreateRequest = async (
     reqInput: Omit<PurchaseRequest, 'id' | 'createdAt' | 'updatedAt' | 'status' | 'offersCount'>,
   ): Promise<string> => {
-    if (!firebaseUser || !userProfile) return '';
+    if (!yadakimoonAuthUser || !userProfile) return '';
     const id = await createPurchaseRequest(reqInput);
     const item: PurchaseRequest = {
       ...reqInput,
@@ -344,7 +353,7 @@ export default function App() {
   const handlePublishListing = async (
     input: Omit<Listing, 'id' | 'createdAt' | 'updatedAt' | 'expiresAt' | 'status'>,
   ): Promise<string> => {
-    if (!firebaseUser || !userProfile) return '';
+    if (!yadakimoonAuthUser || !userProfile) return '';
     const now = Date.now();
     const id = await publishListing24h({ ...input, negotiable: Boolean(input.negotiable) });
     setListings((prev) => [
@@ -355,7 +364,7 @@ export default function App() {
   };
 
   const handleRenewListing = async (listingId: string) => {
-    if (!firebaseUser || !userProfile) return;
+    if (!yadakimoonAuthUser || !userProfile) return;
     await renewListing24h(listingId);
     const nextExp = computeListingExpiry(Date.now());
     setListings((prev) =>
@@ -391,7 +400,7 @@ export default function App() {
     deliveryDays: number;
     notes: string;
   }): Promise<string> => {
-    if (!firebaseUser || !userProfile) return '';
+    if (!yadakimoonAuthUser || !userProfile) return '';
     const id = await submitSellerOffer({
       ...input,
       sellerId: userProfile.uid,
@@ -418,22 +427,22 @@ export default function App() {
   };
 
   const handleUpdateOfferStatus = async (offerId: string, status: SellerOffer['status']) => {
-    if (!firebaseUser || !userProfile) return;
+    if (!yadakimoonAuthUser || !userProfile) return;
     await updateOfferStatus(offerId, status);
     setOffers((prev) => prev.map((o) => (o.id === offerId ? { ...o, status } : o)));
   };
 
   const handleLoadMessages = useCallback(
     async (convId: string) => {
-      if (!firebaseUser || !userProfile) return;
+      if (!yadakimoonAuthUser || !userProfile) return;
       const msgs = await fetchConversationMessages(convId);
       setMessagesByConv((prev) => ({ ...prev, [convId]: msgs }));
     },
-    [firebaseUser, userProfile],
+    [yadakimoonAuthUser, userProfile],
   );
 
   const handleSendMessage = async (convId: string, text: string, partRefCode?: string) => {
-    if (!firebaseUser || !userProfile) return;
+    if (!yadakimoonAuthUser || !userProfile) return;
     await sendConversationMessage(convId, userProfile.uid, userProfile.displayName, text);
     const newMsg: ChatMessage = {
       id: `msg_${Date.now()}`,
@@ -450,7 +459,7 @@ export default function App() {
   };
 
   const handleStartConversation = async (targetUid: string, targetName: string, subject: string): Promise<string> => {
-    if (!firebaseUser || !userProfile) return '';
+    if (!yadakimoonAuthUser || !userProfile) return '';
     const id = await createConversation({
       participantA: userProfile.uid,
       participantAName: userProfile.displayName,
@@ -476,16 +485,16 @@ export default function App() {
   };
 
   const handleSaveProfile = async (patch: Partial<UserProfile>) => {
-    if (!firebaseUser || !userProfile) return;
+    if (!yadakimoonAuthUser || !userProfile) return;
     const merged = { ...userProfile, ...patch };
     await createOrUpdateUserProfile({
-      uid: firebaseUser.uid,
+      uid: yadakimoonAuthUser.uid,
       displayName: merged.displayName,
       role: merged.role,
       city: merged.city,
       businessName: merged.businessName,
       businessType: merged.businessType,
-      email: firebaseUser.email || '',
+      email: yadakimoonAuthUser.email || '',
       isNew: false,
     });
     setUserProfile(merged);
@@ -496,8 +505,8 @@ export default function App() {
     return (
       <ErrorBoundary>
         <AdminConsolePage
-          firebaseUser={firebaseUser}
-          supabaseConfigured={supabaseConfigured}
+          yadakimoonAuthUser={yadakimoonAuthUser}
+          mediaConfigured={mediaConfigured}
           categories={categories}
           parts={parts}
           listings={listings}
@@ -513,8 +522,8 @@ export default function App() {
     );
   }
 
-  // Gate 1: Wait until Firebase Auth & Profile status resolves cleanly
-  if (!authReady || (firebaseUser && profileLoading)) {
+  // Gate 1: Wait until YadakimoonAuth Auth & Profile status resolves cleanly
+  if (!authReady || (yadakimoonAuthUser && profileLoading)) {
     return (
       <ErrorBoundary>
         <div
@@ -532,7 +541,7 @@ export default function App() {
   }
 
   // Gate 2: STRICT AUTH-FIRST GATE — No services, search, listings, or dashboards load before Auth + Role Onboarding
-  if (!firebaseUser || !userProfile) {
+  if (!yadakimoonAuthUser || !userProfile) {
     return (
       <ErrorBoundary>
         <div
@@ -540,12 +549,12 @@ export default function App() {
           className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 py-8 px-4"
         >
           <AuthPage
-            firebaseUser={firebaseUser}
+            yadakimoonAuthUser={yadakimoonAuthUser}
             existingProfile={userProfile}
             onAuthenticated={handleAuthenticated}
             onProfileSaved={async () => {
-              if (firebaseUser) {
-                await loadAuthenticatedUserData(firebaseUser.uid);
+              if (yadakimoonAuthUser) {
+                await loadAuthenticatedUserData(yadakimoonAuthUser.uid);
               }
               setActiveRoleTab('overview');
               navigate('dashboard');
@@ -647,7 +656,9 @@ export default function App() {
           return (
             <PrivateCustomerDashboard
               isMobile={isMobile}
-              supabaseConfigured={supabaseConfigured}
+              mediaConfigured={mediaConfigured}
+              authEmail={yadakimoonAuthUser?.email}
+              emailVerified={yadakimoonAuthUser?.emailVerified}
               activeTab={activeRoleTab}
               onChangeTab={setActiveRoleTab}
               profile={activeProfile}
@@ -706,7 +717,9 @@ export default function App() {
           return (
             <CorporateCustomerDashboard
               isMobile={isMobile}
-              supabaseConfigured={supabaseConfigured}
+              mediaConfigured={mediaConfigured}
+              authEmail={yadakimoonAuthUser?.email}
+              emailVerified={yadakimoonAuthUser?.emailVerified}
               activeTab={activeRoleTab}
               onChangeTab={setActiveRoleTab}
               profile={activeProfile}
@@ -755,7 +768,9 @@ export default function App() {
           return (
             <SmallSellerDashboard
               isMobile={isMobile}
-              supabaseConfigured={supabaseConfigured}
+              mediaConfigured={mediaConfigured}
+              authEmail={yadakimoonAuthUser?.email}
+              emailVerified={yadakimoonAuthUser?.emailVerified}
               activeTab={activeRoleTab}
               onChangeTab={setActiveRoleTab}
               profile={activeProfile}
@@ -788,7 +803,9 @@ export default function App() {
         case 'LARGE_SELLER':
           return (
             <LargeSellerDashboard
-              supabaseConfigured={supabaseConfigured}
+              mediaConfigured={mediaConfigured}
+              authEmail={yadakimoonAuthUser?.email}
+              emailVerified={yadakimoonAuthUser?.emailVerified}
               activeTab={activeRoleTab}
               onChangeTab={setActiveRoleTab}
               profile={activeProfile}
@@ -880,11 +897,11 @@ export default function App() {
     if (route === 'auth') {
       return (
         <AuthPage
-          firebaseUser={firebaseUser}
+          yadakimoonAuthUser={yadakimoonAuthUser}
           existingProfile={userProfile}
           onAuthenticated={handleAuthenticated}
           onProfileSaved={async () => {
-            await loadAuthenticatedUserData(firebaseUser.uid);
+            await loadAuthenticatedUserData(yadakimoonAuthUser.uid);
             setActiveRoleTab('overview');
             navigate('dashboard');
           }}

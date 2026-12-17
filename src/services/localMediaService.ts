@@ -1,9 +1,9 @@
-import { getFirebaseAuthHeaders } from '../lib/firebase';
+import { getAuthHeaders } from '../lib/localAuth';
 import type { PromotionalAd } from '../types/domain';
 
 export type MediaUploadScope = 'listing' | 'request' | 'ad' | 'part';
 
-export interface SupabaseMediaStatus {
+export interface MediaStatus {
   configured: boolean;
   bucket: string;
 }
@@ -33,8 +33,8 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export async function fetchSupabaseStatus(): Promise<SupabaseMediaStatus> {
-  const headers = await getFirebaseAuthHeaders();
+export async function fetchMediaStatus(): Promise<MediaStatus> {
+  const headers = await getAuthHeaders();
   if (!headers.Authorization) {
     return { configured: false, bucket: 'yadakimoon-media' };
   }
@@ -42,10 +42,10 @@ export async function fetchSupabaseStatus(): Promise<SupabaseMediaStatus> {
   if (!res.ok) {
     return { configured: false, bucket: 'yadakimoon-media' };
   }
-  return (await res.json()) as SupabaseMediaStatus;
+  return (await res.json()) as MediaStatus;
 }
 
-export async function uploadMediaToSupabase(
+export async function uploadMediaToStorage(
   file: File,
   scope: MediaUploadScope,
 ): Promise<UploadedMediaResult> {
@@ -53,7 +53,7 @@ export async function uploadMediaToSupabase(
   if (file.size > maxBytes) {
     throw new Error('حداکثر حجم مجاز فایل رسانه ۸ مگابایت است.');
   }
-  const headers = await getFirebaseAuthHeaders();
+  const headers = await getAuthHeaders();
   if (!headers.Authorization) {
     throw new Error('برای بارگذاری رسانه باید وارد حساب کاربری خود شوید.');
   }
@@ -73,17 +73,17 @@ export async function uploadMediaToSupabase(
   });
   const payload = await res.json();
   if (!res.ok) {
-    throw new Error(payload.error || 'خطا در آپلود رسانه به Supabase.');
+    throw new Error(payload.error || 'خطا در آپلود رسانه به YadakimoonMedia.');
   }
   return payload as UploadedMediaResult;
 }
 
-export async function fetchPromotionalAds(): Promise<{ ads: PromotionalAd[]; supabaseConfigured: boolean }> {
-  const headers = await getFirebaseAuthHeaders();
-  if (!headers.Authorization) return { ads: [], supabaseConfigured: false };
+export async function fetchPromotionalAds(): Promise<{ ads: PromotionalAd[]; mediaConfigured: boolean }> {
+  const headers = await getAuthHeaders();
+  if (!headers.Authorization) return { ads: [], mediaConfigured: false };
   const res = await fetch('/api/ads', { headers });
-  if (!res.ok) return { ads: [], supabaseConfigured: false };
-  return (await res.json()) as { ads: PromotionalAd[]; supabaseConfigured: boolean };
+  if (!res.ok) return { ads: [], mediaConfigured: false };
+  return (await res.json()) as { ads: PromotionalAd[]; mediaConfigured: boolean };
 }
 
 export async function createPromotionalAd(input: {
@@ -97,7 +97,7 @@ export async function createPromotionalAd(input: {
   durationHours?: number;
   sellerName: string;
 }): Promise<PromotionalAd> {
-  const headers = await getFirebaseAuthHeaders();
+  const headers = await getAuthHeaders();
   if (!headers.Authorization) {
     throw new Error('برای ثبت تبلیغ باید وارد حساب کاربری شوید.');
   }
@@ -111,13 +111,13 @@ export async function createPromotionalAd(input: {
   });
   const payload = await res.json();
   if (!res.ok) {
-    throw new Error(payload.error || 'خطا در ثبت تبلیغ در Supabase.');
+    throw new Error(payload.error || 'خطا در ثبت تبلیغ در YadakimoonMedia.');
   }
   return payload.ad as PromotionalAd;
 }
 
 export async function deletePromotionalAd(adId: string): Promise<void> {
-  const headers = await getFirebaseAuthHeaders();
+  const headers = await getAuthHeaders();
   if (!headers.Authorization) {
     throw new Error('احراز هویت الزامی است.');
   }

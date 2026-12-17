@@ -24,7 +24,7 @@ interface HomePageProps {
   sellers: UserProfile[];
   requests: PurchaseRequest[];
   ads: PromotionalAd[];
-  onSearchSubmit: (query: string, mode: 'INTERNAL' | 'DDG') => void;
+  onSearchSubmit: (query: string, mode: 'INTERNAL' | 'WEB') => void;
   onSelectCategory: (catId: string) => void;
   onOpenPart: (part: Part) => void;
   onOpenListing: (listing: Listing) => void;
@@ -49,7 +49,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onNavigate,
 }) => {
   const [heroQuery, setHeroQuery] = useState('');
-  const [searchType, setSearchType] = useState<'INTERNAL' | 'DDG'>('INTERNAL');
+  const [searchType, setSearchType] = useState<'INTERNAL' | 'WEB'>('INTERNAL');
 
   const activeListings = listings.filter((l) => l.status === 'ACTIVE' && !isListingExpired(l));
   const activeAds = ads.filter((a) => a.status === 'ACTIVE' && a.expiresAt > Date.now());
@@ -104,15 +104,15 @@ export const HomePage: React.FC<HomePageProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSearchType('DDG')}
+                  onClick={() => setSearchType('WEB')}
                   className={`px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
-                    searchType === 'DDG'
+                    searchType === 'WEB'
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-300'
                   }`}
                 >
                   <Globe className="w-3.5 h-3.5 shrink-0" />
-                  <span>جست‌وجوی وب (DDG)</span>
+                  <span>جست‌وجوی وب (Web)</span>
                 </button>
               </div>
 
@@ -154,13 +154,13 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* Supabase Promotional Ads Showcase */}
+      {/* YadakimoonMedia Promotional Ads Showcase */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Megaphone className="w-5 h-5 text-amber-500" />
-              <span>تبلیغات و معرفی کالاهای ویژه (Supabase Media)</span>
+              <span>تبلیغات و معرفی کالاهای ویژه (YadakimoonMedia Media)</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               بنرهای تبلیغاتی و رسانه‌های بارگذاری‌شده توسط فروشندگان و واردکنندگان واقعی
@@ -180,7 +180,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
         {activeAds.length === 0 ? (
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            هنوز تبلیغ فعالی توسط فروشندگان ثبت نشده است. {isSeller ? 'می‌توانید از تب «تبلیغات و رسانه (Supabase)» در پنل خود اولین تبلیغ را منتشر کنید.' : ''}
+            هنوز تبلیغ فعالی توسط فروشندگان ثبت نشده است. {isSeller ? 'می‌توانید از تب «تبلیغات و رسانه (YadakimoonMedia)» در پنل خود اولین تبلیغ را منتشر کنید.' : ''}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

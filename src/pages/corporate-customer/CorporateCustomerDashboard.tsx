@@ -16,6 +16,7 @@ import {
   Users,
 } from 'lucide-react';
 import { MediaUploadField } from '../../components/MediaUploadField';
+import { AccountWorkspace } from '../../components/AccountWorkspace';
 import { AIAssistantPanel } from '../../modules/ai-assistant/AIAssistantPanel';
 import { ChatWorkspace } from '../../modules/messaging/ChatWorkspace';
 import { buildExcelCompatibleCsv } from '../../modules/validation/payloadGuards';
@@ -36,7 +37,9 @@ import type {
 
 interface CorporateCustomerDashboardProps {
   isMobile: boolean;
-  supabaseConfigured?: boolean;
+  mediaConfigured?: boolean;
+  authEmail?: string;
+  emailVerified?: boolean;
   activeTab: string;
   onChangeTab: (tab: string) => void;
   profile: UserProfile;
@@ -70,7 +73,9 @@ interface OrgMember {
 
 export const CorporateCustomerDashboard: React.FC<CorporateCustomerDashboardProps> = ({
   isMobile,
-  supabaseConfigured = true,
+  mediaConfigured = true,
+  authEmail,
+  emailVerified,
   activeTab,
   onChangeTab,
   profile,
@@ -128,7 +133,6 @@ export const CorporateCustomerDashboard: React.FC<CorporateCustomerDashboardProp
   // Org Company Profile
   const [companyName, setCompanyName] = useState(profile.businessName || profile.displayName);
   const [companyCity, setCompanyCity] = useState(profile.city || 'تهران');
-  const [savedNotice, setSavedNotice] = useState('');
 
   const handleSubmitRfq = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -415,7 +419,7 @@ export const CorporateCustomerDashboard: React.FC<CorporateCustomerDashboardProp
                 valueUrl={imageUrl}
                 onChangeUrl={(url) => setImageUrl(url)}
                 allowVideo={false}
-                supabaseConfigured={supabaseConfigured}
+                mediaConfigured={mediaConfigured}
               />
             </div>
             <div className="sm:col-span-2">
@@ -769,49 +773,18 @@ export const CorporateCustomerDashboard: React.FC<CorporateCustomerDashboardProp
       {activeTab === 'ai' && <AIAssistantPanel role="CORPORATE_CUSTOMER" parts={parts} listings={listings} />}
 
       {(activeTab === 'profile' || activeTab === 'settings') && (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 max-w-xl space-y-4">
-          <h1 className="text-lg font-bold flex items-center gap-2">
-            <Truck className="w-5 h-5 text-amber-500" />
-            <span>{activeTab === 'profile' ? 'پروفایل حقوقی شرکت' : 'تنظیمات پورتال سازمانی'}</span>
-          </h1>
-          {savedNotice && (
-            <p className="text-xs text-emerald-600 flex items-center gap-1">
-              <CheckCircle2 className="w-4 h-4" />
-              {savedNotice}
-            </p>
-          )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void onSaveProfile({ businessName: companyName, city: companyCity }).then(() =>
-                setSavedNotice('اطلاعات سازمان ذخیره شد.'),
-              );
-            }}
-            className="space-y-3"
-          >
-            <div>
-              <label className="block text-xs font-medium mb-1">نام رسمی شرکت / سازمان</label>
-              <input
-                type="text"
-                value={companyName}
-                onChange={(e) => setCompanyName(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">شهر محل استقرار</label>
-              <input
-                type="text"
-                value={companyCity}
-                onChange={(e) => setCompanyCity(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-              />
-            </div>
-            <button type="submit" className="px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs cursor-pointer">
-              ذخیره اطلاعات سازمان
-            </button>
-          </form>
-        </div>
+        <AccountWorkspace
+          mode={activeTab}
+          profile={profile}
+          authEmail={authEmail}
+          emailVerified={emailVerified}
+          stats={{
+            requests: requests.length,
+            favorites: 0,
+            notifications: conversations.length,
+          }}
+          onSaveProfile={onSaveProfile}
+        />
       )}
     </div>
   );

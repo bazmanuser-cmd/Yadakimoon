@@ -1,17 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { ExternalLink, Filter, Globe, Search, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { Bookmark, CheckCircle2, Copy, ExternalLink, Filter, Globe, Search, ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import { PartImage } from '../../components/PartImage';
-import { getFirebaseAuthHeaders } from '../../lib/firebase';
+import { getAuthHeaders } from '../../lib/localAuth';
 import { MobileBottomSheet } from '../../layouts/mobile/AndroidAppShell';
 import { formatRemainingTimeFa } from '../../modules/listings/expiry';
 import { filterAndRankListings, scorePartMatch } from '../../modules/parts/searchEngine';
 import { sanitizeExternalUrl } from '../../modules/validation/payloadGuards';
-import type { Category, DdgSearchResult, Listing, Part, PartCondition } from '../../types/domain';
+import type { Category, WebSearchResult, Listing, Part, PartCondition } from '../../types/domain';
 
 interface SearchPageProps {
   isMobile: boolean;
   initialQuery: string;
-  initialMode: 'INTERNAL' | 'DDG';
+  initialMode: 'INTERNAL' | 'WEB';
   initialCategoryId?: string;
   categories: Category[];
   parts: Part[];
@@ -31,7 +31,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   onOpenPart,
   onOpenListing,
 }) => {
-  const [tab, setTab] = useState<'INTERNAL' | 'DDG'>(initialMode);
+  const [tab, setTab] = useState<'INTERNAL' | 'WEB'>(initialMode);
   const [query, setQuery] = useState(initialQuery);
   const [categoryId, setCategoryId] = useState(initialCategoryId);
   const [brand, setBrand] = useState('');
@@ -43,12 +43,20 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   const [sortBy, setSortBy] = useState<'RELEVANCE' | 'NEWEST' | 'PRICE_ASC' | 'PRICE_DESC' | 'MOST_VIEWED'>('RELEVANCE');
   const [mobileFilterSheet, setMobileFilterSheet] = useState(false);
 
-  // DuckDuckGo state
-  const [ddgLoading, setDdgLoading] = useState(false);
-  const [ddgResults, setDdgResults] = useState<DdgSearchResult[]>([]);
-  const [ddgFallbackUrl, setDdgFallbackUrl] = useState('');
-  const [ddgDisclaimer, setDdgDisclaimer] = useState('');
-  const [ddgError, setDdgError] = useState('');
+  // جست‌وجوی وب state
+  const [webLoading, setWebLoading] = useState(false);
+  const [webResults, setWebResults] = useState<WebSearchResult[]>([]);
+  const [webFallbackUrl, setWebFallbackUrl] = useState('');
+  const [webDisclaimer, setWebDisclaimer] = useState('');
+  const [webError, setWebError] = useState('');
+  const [copiedUrl, setCopiedUrl] = useState('');
+  const [savedWebUrls, setSavedWebUrls] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem('ydk_web_saved') || '[]'));
+    } catch {
+      return new Set();
+    }
+  });
 
   const availableBrands = useMemo(
     () => Array.from(new Set([...parts.map((p) => p.brand), ...listings.map((l) => l.brand)])).filter(Boolean),
@@ -85,29 +93,53 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     [listings, query, categoryId, brand, city, condition, sellerRole, inStockOnly, verifiedOnly, sortBy],
   );
 
-  const runDdgSearch = async (qOverride?: string) => {
+  const runWebSearch = async (qOverride?: string) => {
     const targetQ = (qOverride ?? query).trim();
     if (!targetQ) return;
-    setDdgLoading(true);
-    setDdgError('');
+    setWebLoading(true);
+    setWebError('');
     try {
-      const headers = await getFirebaseAuthHeaders();
-      const res = await fetch(`/api/search/ddg?q=${encodeURIComponent(targetQ)}`, { headers });
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/search/web?q=${encodeURIComponent(targetQ)}`, { headers });
       const data = await res.json();
       if (!res.ok) {
-        setDdgError(data.error || 'خطا در جست‌وجوی وب.');
-        setDdgResults([]);
+        setWebError(data.error || 'خطا در جست‌وجوی وب.');
+        setWebResults([]);
       } else {
-        setDdgResults(data.results || []);
-        setDdgFallbackUrl(data.directSearchUrl || `https://duckduckgo.com/?q=${encodeURIComponent(targetQ)}`);
-        setDdgDisclaimer(data.disclaimer || '');
+        setWebResults(data.results || []);
+        setWebFallbackUrl(data.directSearchUrl || `/search?q=${encodeURIComponent(targetQ)}`);
+        setWebDisclaimer(data.disclaimer || '');
       }
     } catch {
-      setDdgError('خطای شبکه هنگام اتصال به لایه جست‌وجوی وب.');
-      setDdgFallbackUrl(`https://duckduckgo.com/?q=${encodeURIComponent(targetQ)}`);
+      setWebError('خطای شبکه هنگام اتصال به لایه جست‌وجوی وب.');
+      setWebFallbackUrl(`/search?q=${encodeURIComponent(targetQ)}`);
     } finally {
-      setDdgLoading(false);
+      setWebLoading(false);
     }
+  };
+
+  const copyResultUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(url);
+      window.setTimeout(() => setCopiedUrl(''), 1600);
+    } catch {
+      setWebError('کپی لینک در مرورگر فعلی پشتیبانی نمی‌شود.');
+    }
+  };
+
+  const toggleSavedResult = (url: string) => {
+    setSavedWebUrls((current) => {
+      const next = new Set(current);
+      if (next.has(url)) next.delete(url);
+      else next.add(url);
+      try {
+        localStorage.setItem('ydk_web_saved', JSON.stringify([...next]));
+      } catch {
+        setWebError('ذخیره علاقه‌مندی در مرورگر ممکن نیست.');
+      }
+      return next;
+    });
   };
 
   const FilterControls = (
@@ -240,17 +272,17 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             <button
               type="button"
               onClick={() => {
-                setTab('DDG');
-                if (query.trim()) void runDdgSearch(query);
+                setTab('WEB');
+                if (query.trim()) void runWebSearch(query);
               }}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                tab === 'DDG'
+                tab === 'WEB'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               <Globe className="w-3.5 h-3.5" />
-              <span>DDG Web Search</span>
+              <span>جست‌وجوی وب</span>
             </button>
           </div>
         </div>
@@ -258,7 +290,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (tab === 'DDG') void runDdgSearch();
+            if (tab === 'WEB') void runWebSearch();
           }}
           className="flex gap-2"
         >
@@ -272,7 +304,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               className="w-full h-11 pr-10 pl-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:border-amber-500"
             />
           </div>
-          {tab === 'DDG' && (
+          {tab === 'WEB' && (
             <button
               type="submit"
               className="h-11 px-5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm shrink-0 cursor-pointer"
@@ -309,7 +341,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             </h2>
             {matchedParts.length === 0 ? (
               <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500">
-                قطعه دقیقی با این مشخصات در بانک داخلی یافت نشد. می‌توانید از تب DDG Web Search یا دستیار هوشمند کمک بگیرید.
+                قطعه دقیقی با این مشخصات در بانک داخلی یافت نشد. می‌توانید از تب جست‌وجوی وب یا دستیار هوشمند کمک بگیرید.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -379,56 +411,95 @@ export const SearchPage: React.FC<SearchPageProps> = ({
           <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 p-3.5 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold">نتایج جست‌وجوی خارجی اینترنتی (DDG Web Search)</p>
+              <p className="font-bold">نتایج جست‌وجوی عمومی وب</p>
               <p className="mt-0.5">
-                {ddgDisclaimer ||
-                  'اطلاعات این بخش از اینترنت عمومی (DuckDuckGo) بازیابی می‌شوند و توسط یدکیمون تأیید فنی نشده‌اند.'}
+                {webDisclaimer ||
+                  'اطلاعات این بخش از اینترنت عمومی (جست‌وجوی وب) بازیابی می‌شوند و توسط یدکیمون تأیید فنی نشده‌اند.'}
               </p>
             </div>
           </div>
 
-          {ddgLoading && <p className="text-sm text-slate-500">در حال جست‌وجو در DuckDuckGo...</p>}
-          {ddgError && <p className="text-sm text-rose-600 dark:text-rose-400">{ddgError}</p>}
+          {webLoading && <p className="text-sm text-slate-500">در حال جست‌وجو در جست‌وجوی وب...</p>}
+          {webError && <p className="text-sm text-rose-600 dark:text-rose-400">{webError}</p>}
 
-          {!ddgLoading && ddgResults.length > 0 && (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {ddgResults.map((item, idx) => {
+          {!webLoading && webResults.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {webResults.map((item, idx) => {
                 const safeHref = sanitizeExternalUrl(item.url);
                 if (!safeHref) return null;
                 return (
-                  <div key={`${safeHref}-${idx}`} className="py-3.5 space-y-1">
-                    <p className="text-[11px] font-tech text-emerald-700 dark:text-emerald-400">{item.sourceHost}</p>
-                    <a
-                      href={safeHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-sm font-bold text-slate-900 dark:text-white hover:text-amber-600 inline-flex items-center gap-1.5"
-                    >
-                      <span>{item.title}</span>
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                    </a>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{item.snippet}</p>
+                  <div
+                    key={`${safeHref}-${idx}`}
+                    className="min-h-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-950/40 overflow-hidden flex flex-col"
+                  >
+                    <PartImage
+                      src={item.imageUrl}
+                      alt={item.title}
+                      className="w-full aspect-[4/3] object-cover"
+                    />
+                    <div className="p-4 flex flex-col flex-1 gap-3">
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-tech text-emerald-700 dark:text-emerald-400 truncate">
+                          {item.sourceHost}
+                        </p>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2">{item.title}</h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-4">
+                          {item.snippet}
+                        </p>
+                      </div>
+                      <div className="mt-auto pt-3 border-t border-slate-200 dark:border-slate-700 flex items-center gap-2">
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex-1 min-h-10 px-3 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center gap-1.5"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>باز کردن</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void copyResultUrl(safeHref)}
+                          aria-label="کپی لینک نتیجه"
+                          className="min-w-10 min-h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center"
+                        >
+                          {copiedUrl === safeHref ? <CheckCircle2 className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleSavedResult(safeHref)}
+                          aria-label="ذخیره نتیجه"
+                          className={`min-w-10 min-h-10 px-3 rounded-xl border flex items-center justify-center ${
+                            savedWebUrls.has(safeHref)
+                              ? 'border-amber-500 bg-amber-500/10 text-amber-600'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <Bookmark className={`w-4 h-4 ${savedWebUrls.has(safeHref) ? 'fill-current' : ''}`} />
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 );
               })}
             </div>
           )}
 
-          {!ddgLoading && ddgResults.length === 0 && (
+          {!webLoading && webResults.length === 0 && (
             <div className="py-6 text-center space-y-3">
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 {query.trim()
                   ? 'نتیجه مستقیم در محیط فعلی دریافت نشد یا عبارت جست‌وجو نتیجه عمومی نداشت.'
                   : 'عبارت قطعه یا کد OEM را وارد کرده و دکمه «جست‌وجو در وب» را بزنید.'}
               </p>
-              {ddgFallbackUrl && sanitizeExternalUrl(ddgFallbackUrl) && (
+              {webFallbackUrl && (
                 <a
-                  href={sanitizeExternalUrl(ddgFallbackUrl)!}
+                  href={webFallbackUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold"
                 >
-                  <span>باز کردن مستقیم جست‌وجو در DuckDuckGo</span>
+                  <span>باز کردن مستقیم جست‌وجو در جست‌وجوی وب</span>
                   <ExternalLink className="w-4 h-4" />
                 </a>
               )}

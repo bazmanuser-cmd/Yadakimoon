@@ -1,21 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, KeyRound, LogOut, Mail, Moon, Phone, ShieldCheck, Sun, UserCheck } from 'lucide-react';
+import { AlertCircle, CheckCircle2, KeyRound, LogOut, Mail, Moon, Sun, UserCheck } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import {
   loginWithEmail,
   registerWithEmail,
-  requestPhoneOtp,
   resendVerificationEmail,
   resetPasswordByEmail,
-  signInWithGoogle,
-  type ConfirmationResult,
+  resetPasswordWithToken,
   type LocalUser,
-} from '../../lib/firebase';
-import { createOrUpdateUserProfile } from '../../services/firestoreService';
+} from '../../lib/localAuth';
+import { createOrUpdateUserProfile } from '../../services/dataService';
 import type { UserProfile, UserRole } from '../../types/domain';
 
 interface AuthPageProps {
-  firebaseUser: LocalUser | null;
+  yadakimoonAuthUser: LocalUser | null;
   existingProfile: UserProfile | null;
   onAuthenticated?: (user: LocalUser) => void;
   onProfileSaved: () => Promise<void>;
@@ -25,7 +23,7 @@ interface AuthPageProps {
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({
-  firebaseUser,
+  yadakimoonAuthUser,
   existingProfile,
   onAuthenticated,
   onProfileSaved,
@@ -33,19 +31,25 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   darkMode,
   onToggleDark,
 }) => {
-  const [authTab, setAuthTab] = useState<'GOOGLE' | 'EMAIL' | 'PHONE' | 'RESET'>('GOOGLE');
+  const [authTab, setAuthTab] = useState<'EMAIL' | 'RESET'>('EMAIL');
   const [emailMode, setEmailMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [phone, setPhone] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpConfirm, setOtpConfirm] = useState<ConfirmationResult | null>(null);
+  const [resetToken, setResetToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const token = new URLSearchParams(window.location.search).get('verify');
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('verify');
+    const reset = params.get('reset');
+    if (reset) {
+      setResetToken(reset);
+      setAuthTab('RESET');
+      return;
+    }
     if (!token) return;
     void fetch(`/api/auth/verify-email?token=${encodeURIComponent(token)}`)
       .then(async (res) => {
@@ -58,7 +62,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   // Role onboarding fields once signed in
   const [role, setRole] = useState<UserRole>(existingProfile?.role ?? 'PRIVATE_CUSTOMER');
-  const [displayName, setDisplayName] = useState(existingProfile?.displayName || firebaseUser?.displayName || '');
+  const [displayName, setDisplayName] = useState(existingProfile?.displayName || yadakimoonAuthUser?.displayName || '');
   const [city, setCity] = useState(existingProfile?.city || 'تهران');
   const [businessName, setBusinessName] = useState(existingProfile?.businessName || '');
   const [businessType, setBusinessType] = useState(existingProfile?.businessType || '');
@@ -69,10 +73,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const mapAuthError = (err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes('auth/operation-not-allowed')) {
-      return 'این روش ورود در تنظیمات Firebase Console پروژه فعال نشده است. مدیر پروژه می‌تواند از بخش Authentication -> Sign-in method آن را فعال کند.';
-    }
-    if (msg.includes('auth/popup-closed-by-user')) {
-      return 'پنجره ورود گوگل بسته شد.';
+      return 'این روش ورود در تنظیمات YadakimoonAuth Console پروژه فعال نشده است. مدیر پروژه می‌تواند از بخش Authentication -> Sign-in method آن را فعال کند.';
     }
     if (msg.includes('auth/invalid-credential') || msg.includes('auth/wrong-password')) {
       return 'ایمیل یا رمز عبور صحیح نیست.';
@@ -84,21 +85,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       return 'رمز عبور باید حداقل ۶ کاراکتر باشد.';
     }
     return `خطا در احراز هویت: ${msg}`;
-  };
-
-  const handleGoogleSignIn = async () => {
-    setBusy(true);
-    setErrorMsg('');
-    setStatusMsg('');
-    try {
-      const user = await signInWithGoogle();
-      onAuthenticated?.(user);
-      setStatusMsg('ورود با حساب گوگل با موفقیت انجام شد.');
-    } catch (err) {
-      setErrorMsg(mapAuthError(err));
-    } finally {
-      setBusy(false);
-    }
   };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
@@ -133,39 +119,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setErrorMsg('');
     setStatusMsg('');
     try {
-      await resetPasswordByEmail(email.trim());
-      setStatusMsg('لینک بازیابی رمز عبور به ایمیل شما ارسال شد.');
-    } catch (err) {
-      setErrorMsg(mapAuthError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSendOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setErrorMsg('');
-    setStatusMsg('');
-    try {
-      const confirmation = await requestPhoneOtp(phone.trim(), 'recaptcha-container');
-      setOtpConfirm(confirmation);
-      setStatusMsg('کد یک‌بارمصرف پیامکی ارسال شد.');
-    } catch (err) {
-      setErrorMsg(mapAuthError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!otpConfirm) return;
-    setBusy(true);
-    setErrorMsg('');
-    try {
-      await otpConfirm.confirm(otpCode.trim());
-      setStatusMsg('ورود با شماره تلفن تأیید شد.');
+      if (resetToken) {
+        await resetPasswordWithToken(resetToken, newPassword);
+        setStatusMsg('رمز عبور جدید تنظیم شد. اکنون می‌توانید وارد شوید.');
+        setResetToken('');
+        setNewPassword('');
+      } else {
+        await resetPasswordByEmail(email.trim());
+        setStatusMsg('لینک بازیابی رمز عبور به ایمیل شما ارسال شد.');
+      }
     } catch (err) {
       setErrorMsg(mapAuthError(err));
     } finally {
@@ -175,7 +137,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser) return;
+    if (!yadakimoonAuthUser) return;
     if (!acceptedTerms) {
       setErrorMsg('تأیید قوانین و مقررات یدکیمون الزامی است.');
       return;
@@ -188,14 +150,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setErrorMsg('');
     try {
       await createOrUpdateUserProfile({
-        uid: firebaseUser.uid,
+        uid: yadakimoonAuthUser.uid,
         displayName: displayName.trim(),
         role,
         city: city.trim(),
         businessName: businessName.trim(),
         businessType: businessType.trim(),
-        email: firebaseUser.email || email,
-        phone: contactPhone.trim() || firebaseUser.phoneNumber || '',
+        email: yadakimoonAuthUser.email || email,
+        phone: contactPhone.trim() || yadakimoonAuthUser.phoneNumber || '',
         businessRegNumber: businessRegNumber.trim(),
         isNew: !existingProfile,
       });
@@ -232,7 +194,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
             )}
-            {firebaseUser && onLogout && (
+            {yadakimoonAuthUser && onLogout && (
               <button
                 type="button"
                 onClick={onLogout}
@@ -259,13 +221,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           </div>
         )}
 
-        {!firebaseUser ? (
+        {!yadakimoonAuthUser ? (
           <div className="space-y-5">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
               {[
-                ['GOOGLE', 'حساب Google'],
                 ['EMAIL', 'ایمیل و رمز'],
-                ['PHONE', 'شماره و OTP'],
                 ['RESET', 'بازیابی رمز'],
               ].map(([id, label]) => (
                 <button
@@ -285,23 +245,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 </button>
               ))}
             </div>
-
-            {authTab === 'GOOGLE' && (
-              <div className="py-4 text-center space-y-4">
-                <p className="text-sm text-slate-600 dark:text-slate-300">
-                  سریع‌ترین و مطمئن‌ترین روش ورود و ثبت‌نام با تأیید آنی هویت از طریق Google OAuth:
-                </p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleGoogleSignIn()}
-                  className="inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <ShieldCheck className="w-5 h-5" />
-                  <span>ادامه با حساب Google</span>
-                </button>
-              </div>
-            )}
 
             {authTab === 'EMAIL' && (
               <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-4">
@@ -363,81 +306,46 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               </form>
             )}
 
-            {authTab === 'PHONE' && (
-              <div className="space-y-4">
-                <div id="recaptcha-container" />
-                {!otpConfirm ? (
-                  <form onSubmit={(e) => void handleSendOtp(e)} className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-medium mb-1">شماره موبایل (با کد کشور، مثال: +98912...)</label>
-                      <input
-                        type="tel"
-                        required
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="+989120000000"
-                        className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-tech"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="w-full h-11 rounded-xl bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-bold text-sm flex items-center justify-center gap-2"
-                    >
-                      <Phone className="w-4 h-4" />
-                      <span>ارسال کد تایید OTP</span>
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-medium mb-1">کد ۶ رقمی پیامک‌شده</label>
-                      <input
-                        type="text"
-                        required
-                        value={otpCode}
-                        onChange={(e) => setOtpCode(e.target.value)}
-                        className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-tech"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="w-full h-11 rounded-xl bg-amber-500 text-slate-950 font-bold text-sm"
-                    >
-                      تایید کد و ورود
-                    </button>
-                  </form>
-                )}
-              </div>
-            )}
-
             {authTab === 'RESET' && (
               <form onSubmit={(e) => void handleResetPassword(e)} className="space-y-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">ایمیل حساب کاربری</label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-tech"
-                  />
-                </div>
+                {resetToken ? (
+                  <div>
+                    <label className="block text-xs font-medium mb-1">رمز عبور جدید</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-medium mb-1">ایمیل حساب کاربری</label>
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-tech"
+                    />
+                  </div>
+                )}
                 <button
                   type="submit"
                   disabled={busy}
                   className="w-full h-11 rounded-xl bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-bold text-sm flex items-center justify-center gap-2"
                 >
                   <KeyRound className="w-4 h-4" />
-                  <span>ارسال لینک بازیابی رمز عبور</span>
+                  <span>{resetToken ? 'تنظیم رمز عبور جدید' : 'ارسال لینک بازیابی رمز عبور'}</span>
                 </button>
               </form>
             )}
           </div>
         ) : (
           <div className="space-y-5">
-            {!firebaseUser.emailVerified && firebaseUser.email && (
+            {!yadakimoonAuthUser.emailVerified && yadakimoonAuthUser.email && (
               <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3.5 flex items-center justify-between gap-3 text-xs">
                 <span>برای فعال‌سازی کامل ثبت آگهی و درخواست خرید، ایمیل خود را تأیید کنید.</span>
                 <button

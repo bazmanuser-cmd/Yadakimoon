@@ -22,6 +22,7 @@ import {
   Warehouse as WarehouseIcon,
 } from 'lucide-react';
 import { MediaUploadField } from '../../components/MediaUploadField';
+import { AccountWorkspace } from '../../components/AccountWorkspace';
 import { PromotionalAdsPanel } from '../../components/PromotionalAdsPanel';
 import { AIAssistantPanel } from '../../modules/ai-assistant/AIAssistantPanel';
 import { formatRemainingTimeFa, getEffectiveListingStatus } from '../../modules/listings/expiry';
@@ -41,7 +42,9 @@ import type {
 } from '../../types/domain';
 
 interface LargeSellerDashboardProps {
-  supabaseConfigured?: boolean;
+  mediaConfigured?: boolean;
+  authEmail?: string;
+  emailVerified?: boolean;
   activeTab: string;
   onChangeTab: (tab: string) => void;
   profile: UserProfile;
@@ -84,7 +87,9 @@ interface LargeSellerDashboardProps {
 const CSV_HEADER_TEMPLATE = 'نام قطعه,برند,SKU,کد OEM,موجودی,قیمت خرده,قیمت عمده,کشور سازنده\n';
 
 export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
-  supabaseConfigured = true,
+  mediaConfigured = true,
+  authEmail,
+  emailVerified,
   activeTab,
   onChangeTab,
   profile,
@@ -115,7 +120,7 @@ export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
   const [whFilter, setWhFilter] = useState('');
   const [invSearch, setInvSearch] = useState('');
 
-  // Custom 24h listing form (with Supabase media upload)
+  // Custom 24h listing form (with YadakimoonMedia media upload)
   const [lstTitle, setLstTitle] = useState('');
   const [lstCatId, setLstCatId] = useState(categories[0]?.id || 'cat_industrial');
   const [lstBrand, setLstBrand] = useState('');
@@ -159,7 +164,6 @@ export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
   // Company profile
   const [corpName, setCorpName] = useState(profile.businessName || profile.displayName);
   const [corpCity, setCorpCity] = useState(profile.city || 'تهران');
-  const [profileNotice, setProfileNotice] = useState('');
 
   const handleCsvFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -554,7 +558,7 @@ export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
             }}
             className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3"
           >
-            <h2 className="text-base font-bold">ثبت آگهی ۲۴ ساعته عمده با رسانه (Supabase)</h2>
+            <h2 className="text-base font-bold">ثبت آگهی ۲۴ ساعته عمده با رسانه (YadakimoonMedia)</h2>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <input type="text" required placeholder="عنوان آگهی عمده" value={lstTitle} onChange={(e) => setLstTitle(e.target.value)} className="sm:col-span-2 h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700" />
               <select value={lstCatId} onChange={(e) => setLstCatId(e.target.value)} className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
@@ -568,11 +572,11 @@ export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
             </div>
             <MediaUploadField
               scope="listing"
-              label="تصویر یا ویدئوی کالا (Supabase Storage)"
+              label="تصویر یا ویدئوی کالا (YadakimoonMedia Storage)"
               valueUrl={lstImageUrl}
               onChangeUrl={(url) => setLstImageUrl(url)}
               allowVideo={true}
-              supabaseConfigured={supabaseConfigured}
+              mediaConfigured={mediaConfigured}
             />
             <button type="submit" className="px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs cursor-pointer">
               انتشار آگهی ۲۴ ساعته عمده
@@ -624,7 +628,7 @@ export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
           sellerName={corpName}
           defaultCity={corpCity}
           ads={ads}
-          supabaseConfigured={supabaseConfigured}
+          mediaConfigured={mediaConfigured}
           onCreateAd={onCreateAd}
           onDeleteAd={onDeleteAd}
         />
@@ -980,39 +984,18 @@ export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
       {activeTab === 'ai' && <AIAssistantPanel role="LARGE_SELLER" parts={parts} listings={listings} />}
 
       {(activeTab === 'profile' || activeTab === 'settings') && (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 max-w-xl space-y-4">
-          <h1 className="text-lg font-bold flex items-center gap-2">
-            <Store className="w-5 h-5 text-amber-500" />
-            <span>{activeTab === 'profile' ? 'پروفایل تجاری واردکننده' : 'تنظیمات کنسول'}</span>
-          </h1>
-          {profileNotice && (
-            <p className="text-xs text-emerald-600 flex items-center gap-1">
-              <CheckCircle2 className="w-4 h-4" />
-              {profileNotice}
-            </p>
-          )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void onSaveProfile({ businessName: corpName, city: corpCity }).then(() =>
-                setProfileNotice('پروفایل تجاری ذخیره شد.'),
-              );
-            }}
-            className="space-y-3"
-          >
-            <div>
-              <label className="block text-xs font-medium mb-1">نام بازرگانی / شرکت</label>
-              <input type="text" value={corpName} onChange={(e) => setCorpName(e.target.value)} className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">شهر دفتر مرکزی</label>
-              <input type="text" value={corpCity} onChange={(e) => setCorpCity(e.target.value)} className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
-            </div>
-            <button type="submit" className="px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs cursor-pointer">
-              ذخیره تغییرات
-            </button>
-          </form>
-        </div>
+        <AccountWorkspace
+          mode={activeTab}
+          profile={profile}
+          authEmail={authEmail}
+          emailVerified={emailVerified}
+          stats={{
+            requests: openRequests.length,
+            favorites: inventory.length,
+            notifications: warehouses.length,
+          }}
+          onSaveProfile={onSaveProfile}
+        />
       )}
     </div>
   );

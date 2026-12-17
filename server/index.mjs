@@ -32,6 +32,13 @@ const GEMINI_PROXY_URL =
   process.env.HTTP_PROXY?.trim() ||
   process.env.ALL_PROXY?.trim() ||
   '';
+const PROXY_URLS = [
+  GEMINI_PROXY_URL,
+  ...(process.env.PROXY_URLS || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean),
+].filter(Boolean);
 const SMTP_HOST = process.env.SMTP_HOST?.trim() || '';
 const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
 const SMTP_SECURE = process.env.SMTP_SECURE === 'true';
@@ -58,16 +65,194 @@ function createGeminiFetch(proxyUrl) {
   return (input, init) => undiciFetch(input, { ...init, dispatcher });
 }
 
-const geminiProxyFetch = createGeminiFetch(GEMINI_PROXY_URL);
+function createAiClient(proxyUrl = '') {
+  return new GoogleGenAI({
+    apiKey: GEMINI_API_KEY,
+    httpOptions: proxyUrl
+      ? {
+          fetch: createGeminiFetch(proxyUrl),
+        }
+      : undefined,
+  });
+}
+
+const proxyNodes = new Map();
+
+function normalizeProxyUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!['http:', 'https:', 'socks:', 'socks5:', 'socks5h:'].includes(parsed.protocol)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function registerProxyNodes(urls) {
+  const next = new Set(urls.map(normalizeProxyUrl).filter(Boolean));
+  for (const key of proxyNodes.keys()) {
+    if (!next.has(key)) proxyNodes.delete(key);
+  }
+  for (const url of next) {
+    if (!proxyNodes.has(url)) {
+      proxyNodes.set(url, {
+        url,
+        healthy: null,
+        latencyMs: null,
+        failures: 0,
+        successes: 0,
+        lastChecked: null,
+        lastError: '',
+      });
+    }
+  }
+}
+
+registerProxyNodes(PROXY_URLS);
+
+function proxyPublicStatus(node) {
+  const parsed = new URL(node.url);
+  return {
+    id: crypto.createHash('sha256').update(node.url).digest('hex').slice(0, 12),
+    host: parsed.host,
+    protocol: parsed.protocol.replace(':', ''),
+    healthy: node.healthy,
+    latencyMs: node.latencyMs,
+    failures: node.failures,
+    successes: node.successes,
+    lastChecked: node.lastChecked,
+    lastError: node.lastError,
+  };
+}
+
+function proxyStatus() {
+  return {
+    autoEnabled: runtimeConfig.proxyAutoEnabled !== false,
+    nodes: [...proxyNodes.values()]
+      .map(proxyPublicStatus)
+      .sort((a, b) => {
+        if (a.healthy !== b.healthy) return a.healthy ? -1 : 1;
+        return (a.latencyMs ?? 999_999) - (b.latencyMs ?? 999_999);
+      }),
+  };
+}
+
+function publicRuntimeConfig() {
+  const { ddgEnabled, ...rest } = runtimeConfig;
+  return {
+    ...rest,
+    webEnabled: ddgEnabled,
+    proxyUrls: (runtimeConfig.proxyUrls || []).map((url) => {
+      try {
+        const parsed = new URL(url);
+        return `${parsed.protocol}//${parsed.host}`;
+      } catch {
+        return '';
+      }
+    }).filter(Boolean),
+  };
+}
+
+function syncProxyNodes() {
+  registerProxyNodes([
+    ...PROXY_URLS,
+    ...(Array.isArray(runtimeConfig.proxyUrls) ? runtimeConfig.proxyUrls : []),
+  ]);
+}
+
+function proxyCandidates() {
+  const candidates = [{ proxyUrl: '', healthy: true, latencyMs: 0 }];
+  if (runtimeConfig.proxyAutoEnabled === false) return candidates;
+  for (const node of proxyNodes.values()) {
+    candidates.push({
+      proxyUrl: node.url,
+      healthy: node.healthy !== false,
+      latencyMs: node.latencyMs ?? 999_999,
+    });
+  }
+  return candidates.sort((a, b) => {
+    if (a.proxyUrl === '') return -1;
+    if (b.proxyUrl === '') return 1;
+    if (a.healthy !== b.healthy) return a.healthy ? -1 : 1;
+    return a.latencyMs - b.latencyMs;
+  });
+}
+
+function recordProxyResult(proxyUrl, success, latencyMs, error = '') {
+  if (!proxyUrl) return;
+  const node = proxyNodes.get(proxyUrl);
+  if (!node) return;
+  node.healthy = success;
+  node.latencyMs = success ? latencyMs : node.latencyMs;
+  node.lastChecked = Date.now();
+  node.lastError = success
+    ? ''
+    : String(error)
+        .replace(/(?:https?|socks5?h?):\/\/[^\\s]+/gi, '[network]')
+        .slice(0, 180);
+  if (success) node.successes += 1;
+  else node.failures += 1;
+}
+
+async function fetchThroughCandidate(proxyUrl, url, init = {}, timeoutMs = 10_000) {
+  const started = Date.now();
+  let timer;
+  try {
+    const fetchFn = proxyUrl ? createGeminiFetch(proxyUrl) : fetch;
+    const response = await Promise.race([
+      fetchFn(url, init),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('External request timed out')), timeoutMs);
+      }),
+    ]);
+    const latencyMs = Date.now() - started;
+    recordProxyResult(proxyUrl, true, latencyMs);
+    return response;
+  } catch (error) {
+    recordProxyResult(proxyUrl, false, 0, error instanceof Error ? error.message : String(error));
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchWithProxyRotation(url, init = {}, timeoutMs = 10_000) {
+  let lastError;
+  for (const candidate of proxyCandidates()) {
+    try {
+      const response = await fetchThroughCandidate(candidate.proxyUrl, url, init, timeoutMs);
+      if ([403, 429].includes(response.status)) {
+        recordProxyResult(candidate.proxyUrl, false, 0, `External request rejected with ${response.status}`);
+        throw new Error(`External request rejected with ${response.status}`);
+      }
+      return response;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error('No network route available');
+}
+
+async function testProxyNode(proxyUrl) {
+  const started = Date.now();
+  try {
+    const response = await fetchThroughCandidate(
+      proxyUrl,
+      'https://html.duckduckgo.com/html/?q=health',
+      { headers: { 'User-Agent': 'Yadakimoon/1.0' } },
+      8_000,
+    );
+    if (!response.ok) throw new Error(`Health check returned ${response.status}`);
+    recordProxyResult(proxyUrl, true, Date.now() - started);
+    return proxyPublicStatus(proxyNodes.get(proxyUrl));
+  } catch (error) {
+    recordProxyResult(proxyUrl, false, 0, error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+}
+
 const aiClient = GEMINI_API_KEY
-  ? new GoogleGenAI({
-      apiKey: GEMINI_API_KEY,
-      httpOptions: geminiProxyFetch
-        ? {
-            fetch: geminiProxyFetch,
-          }
-        : undefined,
-    })
+  ? createAiClient('')
   : null;
 
 const DEFAULT_AGENT_SYSTEM_PROMPT = `
@@ -95,26 +280,33 @@ async function generateGeminiText(prompt) {
     'models/gemini-2.0-flash-lite',
   ].filter((model, index, models) => model && models.indexOf(model) === index);
   let lastError;
-  for (const model of fallbackModels) {
-    let timer;
-    try {
-      return await Promise.race([
-        aiClient.models.generateContent({
-          model,
-          contents: prompt,
-        }),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Gemini request timed out')), 30_000);
-        }),
-      ]);
-    } catch (error) {
-      lastError = error;
-      const status = Number(error?.status || error?.code || 0);
-      if (status !== 403 && status !== 404) throw error;
-    } finally {
-      if (timer) clearTimeout(timer);
+  for (const candidate of proxyCandidates()) {
+    const client = candidate.proxyUrl ? createAiClient(candidate.proxyUrl) : aiClient;
+    for (const model of fallbackModels) {
+      let timer;
+      try {
+        const response = await Promise.race([
+          client.models.generateContent({
+            model,
+            contents: prompt,
+          }),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Gemini request timed out')), 30_000);
+          }),
+        ]);
+        recordProxyResult(candidate.proxyUrl, true, 0);
+        return response;
+      } catch (error) {
+        lastError = error;
+        recordProxyResult(candidate.proxyUrl, false, 0, error instanceof Error ? error.message : String(error));
+        const status = Number(error?.status || error?.code || 0);
+        const message = error instanceof Error ? error.message : String(error);
+        const isNetworkFailure = /proxy|socks|tunnel|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|timed out|fetch failed/i.test(message);
+        if (status !== 403 && status !== 404 && status !== 429 && !isNetworkFailure) throw error;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
-
   }
   throw lastError || new Error('Gemini model unavailable');
 }
@@ -136,10 +328,7 @@ function proxyErrorMessage(error) {
 }
 
 function geminiProxyStatus() {
-  return {
-    configured: Boolean(GEMINI_PROXY_URL),
-    protocol: GEMINI_PROXY_URL ? new URL(GEMINI_PROXY_URL).protocol : null,
-  };
+  return proxyStatus();
 }
 
 function geminiErrorMessage(error) {
@@ -162,6 +351,65 @@ function sanitizeHttpUrl(rawUrl) {
     return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
   } catch {
     return null;
+  }
+}
+
+function decodeHtmlEntities(value) {
+    return String(value || '')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)));
+  }
+
+  function stripHtml(value) {
+    return decodeHtmlEntities(String(value || '').replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractMeta(html, attribute, key) {
+    const pattern = new RegExp(`<meta[^>]+${attribute}=["']${key}["'][^>]+content=["']([^"']+)["'][^>]*>`, 'i');
+    const reversePattern = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+${attribute}=["']${key}["'][^>]*>`, 'i');
+    const match = html.match(pattern) || html.match(reversePattern);
+    return match ? decodeHtmlEntities(match[1]).trim() : '';
+  }
+
+  function resolvePreviewUrl(rawUrl, baseUrl) {
+    try {
+      return sanitizeHttpUrl(new URL(rawUrl, baseUrl).toString());
+    } catch {
+      return '';
+    }
+  }
+
+async function fetchResultPreview(url) {
+    try {
+      const response = await fetchWithProxyRotation(url, {
+        headers: {
+          'User-Agent': 'Yadakimoon/1.0',
+          Accept: 'text/html',
+        },
+      }, 6_000);
+      if (!response.ok) return {};
+      const html = await response.text();
+      const imageUrl =
+        extractMeta(html, 'property', 'og:image') ||
+        extractMeta(html, 'name', 'twitter:image') ||
+        extractMeta(html, 'itemprop', 'image');
+      const description =
+        extractMeta(html, 'property', 'og:description') ||
+        extractMeta(html, 'name', 'twitter:description') ||
+        extractMeta(html, 'name', 'description');
+      return {
+        imageUrl: resolvePreviewUrl(imageUrl, url),
+        snippet: stripHtml(description).slice(0, 320),
+      };
+    } catch {
+      return {};
   }
 }
 
@@ -232,6 +480,13 @@ const schemaStatements = [
     created_at BIGINT NOT NULL,
     INDEX idx_email_verification_expiry (expires_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS ym_password_resets (
+    uid VARCHAR(128) PRIMARY KEY,
+    token_hash CHAR(64) NOT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    INDEX idx_password_reset_expiry (expires_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
 for (const table of Object.values(resourceTables)) {
@@ -298,6 +553,34 @@ async function sendVerificationEmail(uid, email) {
     subject: 'تأیید ایمیل حساب یدکیمون',
     text: `برای تأیید ایمیل حساب یدکیمون، این لینک را باز کنید:\n${verifyUrl}\nاین لینک تا ۲۴ ساعت معتبر است.`,
     html: `<div dir="rtl" style="font-family:Tahoma,sans-serif"><p>برای تأیید ایمیل حساب یدکیمون، روی دکمه زیر کلیک کنید.</p><p><a href="${verifyUrl}" style="background:#f59e0b;color:#0f172a;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold">تأیید ایمیل</a></p><p>این لینک تا ۲۴ ساعت معتبر است.</p></div>`,
+  });
+  return true;
+}
+
+async function sendPasswordResetEmail(uid, email) {
+  if (!SMTP_HOST) return false;
+  const token = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const now = Date.now();
+  await pool.query(
+    `INSERT INTO ym_password_resets(uid,token_hash,expires_at,created_at)
+     VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE token_hash = VALUES(token_hash), expires_at = VALUES(expires_at), created_at = VALUES(created_at)`,
+    [uid, tokenHash, now + 3600_000, now],
+  );
+  const transport = nodemailer.createTransport({
+    host: SMTP_HOST,
+    port: SMTP_PORT,
+    secure: SMTP_SECURE,
+    auth: SMTP_USER && SMTP_PASS ? { user: SMTP_USER, pass: SMTP_PASS } : undefined,
+  });
+  const resetUrl = `${APP_URL}/auth?reset=${encodeURIComponent(token)}`;
+  await transport.sendMail({
+    from: SMTP_FROM,
+    to: email,
+    subject: 'بازیابی رمز عبور حساب یدکیمون',
+    text: `برای تنظیم رمز عبور جدید، این لینک را باز کنید:\n${resetUrl}\nاین لینک تا یک ساعت معتبر است.`,
+    html: `<div dir="rtl" style="font-family:Tahoma,sans-serif"><p>برای تنظیم رمز عبور جدید حساب یدکیمون، روی دکمه زیر کلیک کنید.</p><p><a href="${resetUrl}" style="background:#f59e0b;color:#0f172a;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold">تنظیم رمز عبور جدید</a></p><p>این لینک تا یک ساعت معتبر است.</p></div>`,
   });
   return true;
 }
@@ -384,6 +667,8 @@ const runtimeConfig = {
   ddgEnabled: false,
   aiRateLimitPerMin: 20,
   systemPromptOverride: '',
+  proxyAutoEnabled: true,
+  proxyUrls: [],
 };
 
 const [[runtimeRow]] = await pool.query(
@@ -391,6 +676,7 @@ const [[runtimeRow]] = await pool.query(
   ['platform'],
 );
 if (runtimeRow) Object.assign(runtimeConfig, parseJsonValue(runtimeRow.config_value));
+syncProxyNodes();
 
 function signAdminToken(username) {
   const payload = Buffer.from(JSON.stringify({ sub: username, role: 'ADMIN', exp: Date.now() + 8 * 3600_000 })).toString('base64url');
@@ -846,8 +1132,53 @@ app.get('/api/auth/verify-email', async (req, res) => {
   res.json({ ok: true, verified: true });
 });
 
-app.post('/api/auth/reset', (_req, res) => {
-  res.status(503).json({ error: 'بازیابی رمز عبور نیازمند سرویس ایمیل است.' });
+app.post('/api/auth/reset', async (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  const newPassword = String(req.body?.newPassword || '');
+  if (token) {
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'رمز عبور جدید باید بین ۸ تا ۱۲۸ کاراکتر باشد.' });
+      return;
+    }
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const [[row]] = await pool.query(
+      'SELECT uid FROM ym_password_resets WHERE token_hash = ? AND expires_at > ?',
+      [tokenHash, Date.now()],
+    );
+    if (!row) {
+      res.status(400).json({ error: 'لینک بازیابی نامعتبر یا منقضی شده است.' });
+      return;
+    }
+    await pool.query(
+      'UPDATE ym_auth_users SET password_hash = ?, updated_at = ? WHERE uid = ?',
+      [hashPassword(newPassword), Date.now(), row.uid],
+    );
+    await pool.query('DELETE FROM ym_password_resets WHERE uid = ?', [row.uid]);
+    res.json({ ok: true, reset: true });
+    return;
+  }
+
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    res.status(400).json({ error: 'ایمیل معتبر نیست.' });
+    return;
+  }
+  const [[user]] = await pool.query('SELECT uid,email FROM ym_auth_users WHERE email = ?', [email]);
+  if (!user) {
+    res.status(404).json({ error: 'حسابی با این ایمیل یافت نشد.' });
+    return;
+  }
+  try {
+    const sent = await sendPasswordResetEmail(user.uid, user.email);
+    if (!sent) {
+      res.status(503).json({ error: 'سرویس ایمیل برای بازیابی رمز پیکربندی نشده است.' });
+      return;
+    }
+    res.json({ ok: true, sent: true });
+  } catch (error) {
+    console.error('Password reset email failed:', error instanceof Error ? error.message : error);
+    res.status(502).json({ error: 'ارسال ایمیل بازیابی ناموفق بود.' });
+  }
 });
 
 app.get('/api/admin/status', async (_req, res) => {
@@ -915,26 +1246,69 @@ app.post('/api/admin/change-password', requireAdmin, async (req, res) => {
 });
 
 app.get('/api/admin/ai-config', requireAdmin, (_req, res) => {
-  res.json({ config: runtimeConfig, geminiConfigured: Boolean(aiClient), securityLogs: [] });
+  res.json({
+    config: publicRuntimeConfig(),
+    yadakimoonAIConfigured: Boolean(aiClient),
+    proxyStatus: proxyStatus(),
+    securityLogs: [],
+  });
 });
 
 app.post('/api/admin/ai-config', requireAdmin, async (req, res) => {
   const body = req.body || {};
   if (typeof body.aiEnabled === 'boolean') runtimeConfig.aiEnabled = body.aiEnabled;
   if (typeof body.visionEnabled === 'boolean') runtimeConfig.visionEnabled = body.visionEnabled;
-  if (typeof body.ddgEnabled === 'boolean') runtimeConfig.ddgEnabled = body.ddgEnabled;
+  if (typeof body.webEnabled === 'boolean') runtimeConfig.ddgEnabled = body.webEnabled;
   if (typeof body.aiRateLimitPerMin === 'number') {
     runtimeConfig.aiRateLimitPerMin = Math.min(120, Math.max(1, Math.round(body.aiRateLimitPerMin)));
   }
   if (typeof body.systemPromptOverride === 'string') {
     runtimeConfig.systemPromptOverride = body.systemPromptOverride.slice(0, 1000);
   }
+  if (typeof body.proxyAutoEnabled === 'boolean') {
+    runtimeConfig.proxyAutoEnabled = body.proxyAutoEnabled;
+  }
+  if (Array.isArray(body.proxyUrls)) {
+    runtimeConfig.proxyUrls = body.proxyUrls
+      .map((value) => String(value).trim())
+      .filter(Boolean)
+      .slice(0, 20);
+    syncProxyNodes();
+  }
   await pool.query(
     `INSERT INTO ym_runtime_config(config_key,config_value,updated_at) VALUES ('platform', ?, ?)
      ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_at = VALUES(updated_at)`,
     [JSON.stringify(runtimeConfig), Date.now()],
   );
-  res.json({ ok: true, config: runtimeConfig });
+  res.json({ ok: true, config: publicRuntimeConfig() });
+});
+
+app.get('/api/admin/proxy-status', requireAdmin, (_req, res) => {
+  res.json(proxyStatus());
+});
+
+app.post('/api/admin/proxy-test', requireAdmin, async (req, res) => {
+  const requested = String(req.body?.proxyUrl || '').trim();
+  const targets = requested
+    ? [normalizeProxyUrl(requested)].filter(Boolean)
+    : [...proxyNodes.keys()];
+  if (requested) registerProxyNodes(targets);
+  if (targets.length === 0) {
+    res.status(400).json({ error: 'پروکسی فعالی برای تست یافت نشد.' });
+    return;
+  }
+  const results = [];
+  for (const target of targets) {
+    try {
+      results.push(await testProxyNode(target));
+    } catch (error) {
+      results.push({
+        ...proxyPublicStatus(proxyNodes.get(target)),
+        error: error instanceof Error ? error.message : 'تست ناموفق بود.',
+      });
+    }
+  }
+  res.json({ ok: true, results });
 });
 
 app.get('/api/store/:resource', requireSession, async (req, res) => {
@@ -1158,27 +1532,28 @@ app.post('/api/ai/structure-request', requireSession, async (req, res) => {
   }
 });
 
-app.get('/api/search/ddg', requireSession, async (req, res) => {
+app.get('/api/search/web', requireSession, async (req, res) => {
   const query = String(req.query.q || '').trim().slice(0, 180);
   if (!query) {
     res.status(400).json({ error: 'عبارت جست‌وجو الزامی است.' });
     return;
   }
-  const directSearchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`;
+  const directSearchUrl = `/search?q=${encodeURIComponent(query)}`;
+  if (!runtimeConfig.ddgEnabled) {
+    res.status(503).json({ error: 'جست‌وجوی وب در تنظیمات سرور غیرفعال است.', directSearchUrl });
+    return;
+  }
   try {
-    let timeoutId;
-    const response = await Promise.race([
-      fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+    const response = await fetchWithProxyRotation(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+      {
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; Yadakimoon/1.0)',
           Accept: 'text/html',
         },
-      }),
-      new Promise((_, reject) => {
-        timeoutId = setTimeout(() => reject(new Error('DuckDuckGo request timed out')), 10_000);
-      }),
-    ]);
-    if (timeoutId) clearTimeout(timeoutId);
+      },
+      10_000,
+    );
     if (!response.ok || response.status === 202) {
       const fallbackMessage =
         response.status === 202
@@ -1220,14 +1595,35 @@ app.get('/api/search/ddg', requireSession, async (req, res) => {
       }
       const safeUrl = sanitizeHttpUrl(rawUrl);
       if (!safeUrl) continue;
-      const title = match[2].replace(/<[^>]+>/g, '').replaceAll('&amp;', '&').trim();
-      if (title) results.push({ title, url: safeUrl });
+      const title = stripHtml(match[2]);
+      const resultEnd = html.indexOf('<a', match.index + match[0].length);
+      const block = html.slice(match.index, resultEnd > -1 ? resultEnd : html.length);
+      const snippetMatch = block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|td|div)>/i);
+      const snippet = snippetMatch ? stripHtml(snippetMatch[1]).slice(0, 320) : '';
+      if (title) {
+        results.push({
+          title,
+          url: safeUrl,
+          sourceHost: new URL(safeUrl).host,
+          snippet,
+        });
+      }
       if (results.length >= 8) break;
     }
+    const previewResults = await Promise.all(
+      results.map(async (result) => {
+        const preview = await fetchResultPreview(result.url);
+        return {
+          ...result,
+          snippet: result.snippet || preview.snippet || 'خلاصه‌ای برای این نتیجه در دسترس نیست.',
+          imageUrl: preview.imageUrl || '',
+        };
+      }),
+    );
     res.json({
-      results,
+      results: previewResults,
       directSearchUrl,
-      disclaimer: 'نتایج از DuckDuckGo دریافت شده‌اند و برای تصمیم فنی باید با منابع رسمی تطبیق داده شوند.',
+      disclaimer: 'نتایج جست‌وجوی عمومی دریافت شده‌اند و برای تصمیم فنی باید با منابع رسمی تطبیق داده شوند.',
     });
   } catch (error) {
     console.error('DuckDuckGo search failed:', error instanceof Error ? error.message : error);

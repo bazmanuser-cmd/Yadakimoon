@@ -9,7 +9,7 @@ interface PromotionalAdsPanelProps {
   sellerName: string;
   defaultCity: string;
   ads: PromotionalAd[];
-  supabaseConfigured: boolean;
+  mediaConfigured: boolean;
   onCreateAd: (input: {
     title: string;
     subtitle?: string;
@@ -29,7 +29,7 @@ export const PromotionalAdsPanel: React.FC<PromotionalAdsPanelProps> = ({
   sellerName,
   defaultCity,
   ads,
-  supabaseConfigured,
+  mediaConfigured,
   onCreateAd,
   onDeleteAd,
 }) => {
@@ -51,7 +51,7 @@ export const PromotionalAdsPanel: React.FC<PromotionalAdsPanelProps> = ({
     setErrorMsg('');
     setStatusMsg('');
     if (!title.trim() || !mediaUrl.trim()) {
-      setErrorMsg('عنوان تبلیغ و آپلود تصویر یا ویدئوی رسانه در Supabase الزامی است.');
+      setErrorMsg('عنوان تبلیغ و آپلود تصویر یا ویدئوی رسانه در YadakimoonMedia الزامی است.');
       return;
     }
     setBusy(true);
@@ -71,9 +71,9 @@ export const PromotionalAdsPanel: React.FC<PromotionalAdsPanelProps> = ({
       setSubtitle('');
       setOemCode('');
       setMediaUrl('');
-      setStatusMsg('تبلیغ ویژه شما با موفقیت در Supabase ثبت و منتشر شد.');
+      setStatusMsg('تبلیغ ویژه شما با موفقیت در YadakimoonMedia ثبت و منتشر شد.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'خطا در ثبت تبلیغ در Supabase');
+      setErrorMsg(err instanceof Error ? err.message : 'خطا در ثبت تبلیغ در YadakimoonMedia');
     } finally {
       setBusy(false);
     }
@@ -85,9 +85,9 @@ export const PromotionalAdsPanel: React.FC<PromotionalAdsPanelProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-bold flex items-center gap-2">
             <Megaphone className="w-5 h-5 text-amber-500" />
-            <span>ثبت و مدیریت تبلیغات ویژه و رسانه (Supabase)</span>
+            <span>ثبت و مدیریت تبلیغات ویژه و رسانه (YadakimoonMedia)</span>
           </h1>
-          <span className="text-xs text-slate-500">اتصال مستقیم به Supabase Storage</span>
+          <span className="text-xs text-slate-500">اتصال مستقیم به YadakimoonMedia Storage</span>
         </div>
 
         {statusMsg && (
@@ -155,14 +155,14 @@ export const PromotionalAdsPanel: React.FC<PromotionalAdsPanelProps> = ({
           <div className="sm:col-span-2">
             <MediaUploadField
               scope="ad"
-              label="آپلود تصویر یا ویدئوی تبلیغ در Supabase"
+              label="آپلود تصویر یا ویدئوی تبلیغ در YadakimoonMedia"
               valueUrl={mediaUrl}
               onChangeUrl={(url, kind) => {
                 setMediaUrl(url);
                 setMediaType(kind);
               }}
               allowVideo={true}
-              supabaseConfigured={supabaseConfigured}
+              mediaConfigured={mediaConfigured}
             />
           </div>
           <div className="sm:col-span-2">
@@ -171,7 +171,7 @@ export const PromotionalAdsPanel: React.FC<PromotionalAdsPanelProps> = ({
               disabled={busy || !mediaUrl}
               className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm cursor-pointer disabled:opacity-50"
             >
-              {busy ? 'در حال ثبت...' : 'انتشار تبلیغ در Supabase'}
+              {busy ? 'در حال ثبت...' : 'انتشار تبلیغ در YadakimoonMedia'}
             </button>
           </div>
         </form>

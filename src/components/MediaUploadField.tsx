@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, ImagePlus, Loader2, Trash2, Video } from 'lucide-react';
-import { uploadMediaToSupabase, type MediaUploadScope } from '../services/supabaseMediaService';
+import { uploadMediaToStorage, type MediaUploadScope } from '../services/localMediaService';
 
 interface MediaUploadFieldProps {
   scope: MediaUploadScope;
@@ -8,7 +8,7 @@ interface MediaUploadFieldProps {
   valueUrl: string;
   onChangeUrl: (url: string, mediaType: 'image' | 'video') => void;
   allowVideo?: boolean;
-  supabaseConfigured?: boolean;
+  mediaConfigured?: boolean;
 }
 
 export const MediaUploadField: React.FC<MediaUploadFieldProps> = ({
@@ -17,7 +17,7 @@ export const MediaUploadField: React.FC<MediaUploadFieldProps> = ({
   valueUrl,
   onChangeUrl,
   allowVideo = true,
-  supabaseConfigured = true,
+  mediaConfigured = true,
 }) => {
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -29,12 +29,12 @@ export const MediaUploadField: React.FC<MediaUploadFieldProps> = ({
     setUploading(true);
     setErrorMsg('');
     try {
-      const uploaded = await uploadMediaToSupabase(file, scope);
+      const uploaded = await uploadMediaToStorage(file, scope);
       const kind: 'image' | 'video' = uploaded.mimeType.startsWith('video/') ? 'video' : 'image';
       setMediaKind(kind);
       onChangeUrl(uploaded.url, kind);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'خطا در بارگذاری فایل در Supabase');
+      setErrorMsg(err instanceof Error ? err.message : 'خطا در بارگذاری فایل در YadakimoonMedia');
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -48,14 +48,14 @@ export const MediaUploadField: React.FC<MediaUploadFieldProps> = ({
     <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">{label}</span>
-        <span className="text-[11px] text-slate-500 dark:text-slate-400">ذخیره‌سازی مستقیم در Supabase Storage</span>
+        <span className="text-[11px] text-slate-500 dark:text-slate-400">ذخیره‌سازی مستقیم در YadakimoonMedia Storage</span>
       </div>
 
-      {!supabaseConfigured && (
+      {!mediaConfigured && (
         <div className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-2.5 text-[11px] text-amber-800 dark:text-amber-200">
-          برای آپلود مستقیم رسانه در Supabase، متغیرهای <span className="font-tech font-bold">SUPABASE_URL</span> و{' '}
-          <span className="font-tech font-bold">SUPABASE_SERVICE_ROLE_KEY</span> و{' '}
-          <span className="font-tech font-bold">SUPABASE_STORAGE_BUCKET</span> را در بخش Secrets پروژه ثبت کنید.
+          برای آپلود مستقیم رسانه در YadakimoonMedia، متغیرهای <span className="font-tech font-bold">YADAKIMOON_MEDIA_URL</span> و{' '}
+          <span className="font-tech font-bold">YADAKIMOON_MEDIA_SERVICE_KEY</span> و{' '}
+          <span className="font-tech font-bold">YADAKIMOON_MEDIA_BUCKET</span> را در بخش Secrets پروژه ثبت کنید.
         </div>
       )}
 
@@ -71,7 +71,7 @@ export const MediaUploadField: React.FC<MediaUploadFieldProps> = ({
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-medium">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              رسانه با موفقیت در Supabase ذخیره شد
+              رسانه با موفقیت در YadakimoonMedia ذخیره شد
             </span>
             <button
               type="button"
@@ -88,7 +88,7 @@ export const MediaUploadField: React.FC<MediaUploadFieldProps> = ({
           {uploading ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
-              <span>در حال آپلود مستقیم به Supabase...</span>
+              <span>در حال آپلود مستقیم به YadakimoonMedia...</span>
             </>
           ) : (
             <>

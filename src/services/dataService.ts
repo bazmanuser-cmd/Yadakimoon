@@ -1,4 +1,4 @@
-import { getFirebaseAuthHeaders } from '../lib/firebase';
+import { getAuthHeaders } from '../lib/localAuth';
 import { LISTING_TTL_MS } from '../modules/listings/expiry';
 import type {
   AccountStatus,
@@ -29,7 +29,7 @@ export function makeSafeId(prefix: string): string {
 }
 
 async function authHeaders() {
-  return getFirebaseAuthHeaders();
+  return getAuthHeaders();
 }
 
 async function apiError(res: Response): Promise<never> {

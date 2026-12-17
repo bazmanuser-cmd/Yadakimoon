@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Bot, ExternalLink, Globe, ImagePlus, Send, ShieldAlert, X } from 'lucide-react';
-import { getFirebaseAuthHeaders } from '../../lib/firebase';
+import { getAuthHeaders } from '../../lib/localAuth';
 import { sanitizeExternalUrl } from '../validation/payloadGuards';
 import type { Listing, Part, UserRole } from '../../types/domain';
 
@@ -118,7 +118,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({ role, parts,
       }));
 
     try {
-      const authHeaders = await getFirebaseAuthHeaders();
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },

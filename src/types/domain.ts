@@ -266,7 +266,7 @@ export interface AuditLogItem {
   createdAt: number;
 }
 
-export interface DdgSearchResult {
+export interface WebSearchResult {
   title: string;
   snippet: string;
   url: string;

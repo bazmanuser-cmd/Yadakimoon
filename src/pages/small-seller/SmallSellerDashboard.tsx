@@ -17,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { MediaUploadField } from '../../components/MediaUploadField';
+import { AccountWorkspace } from '../../components/AccountWorkspace';
 import { PromotionalAdsPanel } from '../../components/PromotionalAdsPanel';
 import { AIAssistantPanel } from '../../modules/ai-assistant/AIAssistantPanel';
 import { formatRemainingTimeFa, getEffectiveListingStatus } from '../../modules/listings/expiry';
@@ -38,7 +39,9 @@ import type {
 
 interface SmallSellerDashboardProps {
   isMobile: boolean;
-  supabaseConfigured?: boolean;
+  mediaConfigured?: boolean;
+  authEmail?: string;
+  emailVerified?: boolean;
   activeTab: string;
   onChangeTab: (tab: string) => void;
   profile: UserProfile;
@@ -83,7 +86,9 @@ interface SmallSellerDashboardProps {
 
 export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
   isMobile,
-  supabaseConfigured = true,
+  mediaConfigured = true,
+  authEmail,
+  emailVerified,
   activeTab,
   onChangeTab,
   profile,
@@ -150,7 +155,6 @@ export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
   // Profile edit
   const [shopName, setShopName] = useState(profile.businessName || profile.displayName);
   const [shopCity, setShopCity] = useState(profile.city || 'تهران');
-  const [profileSaved, setProfileSaved] = useState('');
 
   const requestMatches = useMemo(() => {
     const sellersMap = Object.fromEntries(sellers.map((s) => [s.uid, s]));
@@ -413,11 +417,11 @@ export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
             <div className="sm:col-span-2">
               <MediaUploadField
                 scope="listing"
-                label="تصویر یا ویدئوی قطعه (ذخیره‌سازی در Supabase)"
+                label="تصویر یا ویدئوی قطعه (ذخیره‌سازی در YadakimoonMedia)"
                 valueUrl={imageUrl}
                 onChangeUrl={(url) => setImageUrl(url)}
                 allowVideo={true}
-                supabaseConfigured={supabaseConfigured}
+                mediaConfigured={mediaConfigured}
               />
             </div>
             <div className="sm:col-span-2">
@@ -479,7 +483,7 @@ export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
           sellerName={shopName}
           defaultCity={shopCity}
           ads={ads}
-          supabaseConfigured={supabaseConfigured}
+          mediaConfigured={mediaConfigured}
           onCreateAd={onCreateAd}
           onDeleteAd={onDeleteAd}
         />
@@ -771,49 +775,18 @@ export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
       {activeTab === 'ai' && <AIAssistantPanel role="SMALL_SELLER" parts={parts} listings={listings} />}
 
       {(activeTab === 'profile' || activeTab === 'settings') && (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 max-w-xl space-y-4">
-          <h1 className="text-lg font-bold flex items-center gap-2">
-            <Store className="w-5 h-5 text-amber-500" />
-            <span>{activeTab === 'profile' ? 'پروفایل فروشگاهی' : 'تنظیمات فروشنده'}</span>
-          </h1>
-          {profileSaved && (
-            <p className="text-xs text-emerald-600 flex items-center gap-1">
-              <CheckCircle2 className="w-4 h-4" />
-              {profileSaved}
-            </p>
-          )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void onSaveProfile({ businessName: shopName, city: shopCity }).then(() =>
-                setProfileSaved('اطلاعات فروشگاه به‌روزرسانی شد.'),
-              );
-            }}
-            className="space-y-3"
-          >
-            <div>
-              <label className="block text-xs font-medium mb-1">نام فروشگاه</label>
-              <input
-                type="text"
-                value={shopName}
-                onChange={(e) => setShopName(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">شهر</label>
-              <input
-                type="text"
-                value={shopCity}
-                onChange={(e) => setShopCity(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-              />
-            </div>
-            <button type="submit" className="px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs cursor-pointer">
-              ذخیره اطلاعات فروشگاه
-            </button>
-          </form>
-        </div>
+        <AccountWorkspace
+          mode={activeTab}
+          profile={profile}
+          authEmail={authEmail}
+          emailVerified={emailVerified}
+          stats={{
+            requests: openRequests.length,
+            favorites: inventory.length,
+            notifications: conversations.length,
+          }}
+          onSaveProfile={onSaveProfile}
+        />
       )}
     </div>
   );

@@ -251,7 +251,7 @@ export const AndroidAppShell: React.FC<AndroidAppShellProps> = ({
                 <div className="space-y-1">
                   {[
                     ['home', 'صفحه اصلی'],
-                    ['search', 'جست‌وجوی قطعات و وب (DDG)'],
+                    ['search', 'جست‌وجوی قطعات و وب (Web)'],
                     ['listings', 'آگهی‌های ۲۴ ساعته'],
                     ['parts', 'بانک شناسه‌های فنی قطعات'],
                     ['sellers', 'فهرست فروشندگان'],

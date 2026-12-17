@@ -15,8 +15,9 @@ import {
   User,
 } from 'lucide-react';
 import { MediaUploadField } from '../../components/MediaUploadField';
+import { AccountWorkspace } from '../../components/AccountWorkspace';
 import { PartImage } from '../../components/PartImage';
-import { getFirebaseAuthHeaders } from '../../lib/firebase';
+import { getAuthHeaders } from '../../lib/localAuth';
 import { AIAssistantPanel } from '../../modules/ai-assistant/AIAssistantPanel';
 import { formatRemainingTimeFa, isListingExpired } from '../../modules/listings/expiry';
 import { ChatWorkspace } from '../../modules/messaging/ChatWorkspace';
@@ -39,7 +40,9 @@ import type {
 
 interface PrivateCustomerDashboardProps {
   isMobile: boolean;
-  supabaseConfigured?: boolean;
+  mediaConfigured?: boolean;
+  authEmail?: string;
+  emailVerified?: boolean;
   activeTab: string;
   onChangeTab: (tab: string) => void;
   profile: UserProfile;
@@ -69,7 +72,9 @@ interface PrivateCustomerDashboardProps {
 
 export const PrivateCustomerDashboard: React.FC<PrivateCustomerDashboardProps> = ({
   isMobile,
-  supabaseConfigured = true,
+  mediaConfigured = true,
+  authEmail,
+  emailVerified,
   activeTab,
   onChangeTab,
   profile,
@@ -119,16 +124,13 @@ export const PrivateCustomerDashboard: React.FC<PrivateCustomerDashboardProps> =
   const [selectedSeller, setSelectedSeller] = useState<UserProfile | null>(null);
 
   // Profile / Settings edit state
-  const [editName, setEditName] = useState(profile.displayName);
-  const [editCity, setEditCity] = useState(profile.city || 'تهران');
-  const [profileSavedMsg, setProfileSavedMsg] = useState('');
 
   const handleAiStructure = async () => {
     if (!freeTextHelper.trim()) return;
     setAiStructuring(true);
     setReqFeedback('');
     try {
-      const authHeaders = await getFirebaseAuthHeaders();
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/ai/structure-request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
@@ -467,7 +469,7 @@ export const PrivateCustomerDashboard: React.FC<PrivateCustomerDashboardProps> =
                 valueUrl={imageUrl}
                 onChangeUrl={(url) => setImageUrl(url)}
                 allowVideo={false}
-                supabaseConfigured={supabaseConfigured}
+                mediaConfigured={mediaConfigured}
               />
             </div>
             <div className="sm:col-span-2">
@@ -770,49 +772,18 @@ export const PrivateCustomerDashboard: React.FC<PrivateCustomerDashboardProps> =
       )}
 
       {(activeTab === 'profile' || activeTab === 'settings') && (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 max-w-xl space-y-4">
-          <h1 className="text-lg font-bold flex items-center gap-2">
-            <User className="w-5 h-5 text-amber-500" />
-            <span>{activeTab === 'profile' ? 'پروفایل مشتری خصوصی' : 'تنظیمات حساب و هشدارها'}</span>
-          </h1>
-          {profileSavedMsg && (
-            <p className="text-xs text-emerald-600 flex items-center gap-1">
-              <CheckCircle2 className="w-4 h-4" />
-              {profileSavedMsg}
-            </p>
-          )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void onSaveProfile({ displayName: editName, city: editCity }).then(() =>
-                setProfileSavedMsg('تغییرات پروفایل ذخیره شد.'),
-              );
-            }}
-            className="space-y-3"
-          >
-            <div>
-              <label className="block text-xs font-medium mb-1">نام نمایشی</label>
-              <input
-                type="text"
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">شهر پیش‌فرض</label>
-              <input
-                type="text"
-                value={editCity}
-                onChange={(e) => setEditCity(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-              />
-            </div>
-            <button type="submit" className="px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs cursor-pointer">
-              ذخیره تغییرات
-            </button>
-          </form>
-        </div>
+        <AccountWorkspace
+          mode={activeTab}
+          profile={profile}
+          authEmail={authEmail}
+          emailVerified={emailVerified}
+          stats={{
+            requests: requests.length,
+            favorites: favorites.length,
+            notifications: notifications.length,
+          }}
+          onSaveProfile={onSaveProfile}
+        />
       )}
     </div>
   );

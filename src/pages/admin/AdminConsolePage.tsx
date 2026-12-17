@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import { MediaUploadField } from '../../components/MediaUploadField';
-import { signInWithGoogle, type LocalUser } from '../../lib/firebase';
+import { type LocalUser } from '../../lib/localAuth';
 import {
   adminCreateCategory,
   adminCreatePart,
@@ -27,7 +27,7 @@ import {
   adminResolveReport,
   adminUpdateListingStatus,
   adminUpdateUserAccount,
-} from '../../services/firestoreService';
+} from '../../services/dataService';
 import {
   formatAccountStatusFa,
   formatListingStatusFa,
@@ -48,8 +48,8 @@ import type {
 } from '../../types/domain';
 
 interface AdminConsolePageProps {
-  firebaseUser: LocalUser | null;
-  supabaseConfigured?: boolean;
+  yadakimoonAuthUser: LocalUser | null;
+  mediaConfigured?: boolean;
   categories: Category[];
   parts: Part[];
   listings: Listing[];
@@ -61,11 +61,11 @@ interface AdminConsolePageProps {
   onReturnPublic: () => void;
 }
 
-type AdminTab = 'kpis' | 'users' | 'catalog' | 'listings' | 'requests' | 'reports' | 'ai_ddg' | 'audit';
+type AdminTab = 'kpis' | 'users' | 'catalog' | 'listings' | 'requests' | 'reports' | 'ai_web' | 'audit';
 
 export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
-  firebaseUser,
-  supabaseConfigured = false,
+  yadakimoonAuthUser,
+  mediaConfigured = false,
   categories,
   parts,
   listings,
@@ -96,23 +96,40 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
   const [newPw, setNewPw] = useState('');
   const [pwMsg, setPwMsg] = useState('');
 
-  // Console active tab & Firestore admin datasets
+  // Console active tab & LocalData admin datasets
   const [activeTab, setActiveTab] = useState<AdminTab>('kpis');
   const [allUsers, setAllUsers] = useState<UserProfile[]>(sellers);
   const [allListings, setAllListings] = useState<Listing[]>(listings);
   const [allReports, setAllReports] = useState<ReportItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
-  const [firestoreNotice, setFirestoreNotice] = useState('');
+  const [localDataNotice, setLocalDataNotice] = useState('');
 
-  // AI & DDG Server Settings
+  // AI & Web Server Settings
   const [aiEnabled, setAiEnabled] = useState(true);
   const [visionEnabled, setVisionEnabled] = useState(true);
-  const [ddgEnabled, setDdgEnabled] = useState(true);
+  const [webEnabled, setWebEnabled] = useState(true);
+  const [proxyAutoEnabled, setProxyAutoEnabled] = useState(true);
   const [aiRateLimitPerMin, setAiRateLimitPerMin] = useState(20);
   const [systemPromptOverride, setSystemPromptOverride] = useState('');
-  const [geminiConfigured, setGeminiConfigured] = useState(false);
+  const [yadakimoonAIConfigured, setYadakimoonAIConfigured] = useState(false);
   const [serverLogs, setServerLogs] = useState<Array<{ id: string; event: string; detail: string; createdAt: number }>>([]);
   const [configSavedMsg, setConfigSavedMsg] = useState('');
+  const [proxyTestMsg, setProxyTestMsg] = useState('');
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyStatus, setProxyStatus] = useState<{
+    autoEnabled: boolean;
+    nodes: Array<{
+      id: string;
+      host: string;
+      protocol: string;
+      healthy: boolean | null;
+      latencyMs: number | null;
+      failures: number;
+      successes: number;
+      lastChecked: number | null;
+      lastError: string;
+    }>;
+  }>({ autoEnabled: true, nodes: [] });
 
   // Create Part / Category forms
   const [newPartName, setNewPartName] = useState('');
@@ -149,22 +166,22 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
       if (data.config) {
         setAiEnabled(Boolean(data.config.aiEnabled));
         setVisionEnabled(Boolean(data.config.visionEnabled));
-        setDdgEnabled(Boolean(data.config.ddgEnabled));
+        setWebEnabled(Boolean(data.config.webEnabled));
+        setProxyAutoEnabled(data.config.proxyAutoEnabled !== false);
         setAiRateLimitPerMin(Number(data.config.aiRateLimitPerMin || 20));
         setSystemPromptOverride(String(data.config.systemPromptOverride || ''));
       }
-      setGeminiConfigured(Boolean(data.geminiConfigured));
+      setYadakimoonAIConfigured(Boolean(data.yadakimoonAIConfigured));
+      setProxyStatus(data.proxyStatus || { autoEnabled: true, nodes: [] });
       setServerLogs(data.securityLogs || []);
     } catch {
       // ignore transient error
     }
   };
 
-  const loadFirestoreAdminData = async () => {
-    if (!firebaseUser) {
-      setFirestoreNotice(
-        'برای خواندن و ویرایش مستقیم اسناد کاربران، آگهی‌ها و گزارش‌ها در Firestore با ایمیل مدیر (bazmanuser@gmail.com) متصل شوید.',
-      );
+  const loadLocalData = async () => {
+    if (!yadakimoonAuthUser) {
+      setLocalDataNotice('برای خواندن و ویرایش داده‌های مدیریتی، ابتدا با حساب کاربری یدکیمون وارد شوید.');
       return;
     }
     try {
@@ -178,10 +195,10 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
       if (l.length > 0) setAllListings(l);
       setAllReports(r);
       setAuditLogs(logs);
-      setFirestoreNotice('');
+      setLocalDataNotice('');
     } catch {
-      setFirestoreNotice(
-        'حساب Firebase فعلی دسترسی مدیر Firestore ندارد یا قوانین هنوز همگام نشده‌اند. (تنظیمات سرور همچنان در دسترس است)',
+      setLocalDataNotice(
+        'حساب YadakimoonAuth فعلی دسترسی مدیر LocalData ندارد یا قوانین هنوز همگام نشده‌اند. (تنظیمات سرور همچنان در دسترس است)',
       );
     }
   };
@@ -208,7 +225,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
         setCurrentPw(passwordInput);
         setPasswordInput('');
         void loadServerAiConfig(data.token);
-        void loadFirestoreAdminData();
+        void loadLocalData();
       }
     } catch {
       setAuthError('خطا در اتصال به سرور مدیریت.');
@@ -252,7 +269,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
       body: JSON.stringify({
         aiEnabled,
         visionEnabled,
-        ddgEnabled,
+        webEnabled,
+        proxyAutoEnabled,
         aiRateLimitPerMin,
         systemPromptOverride,
       }),
@@ -260,6 +278,30 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
     if (res.ok) {
       setConfigSavedMsg('تنظیمات هوش مصنوعی و جست‌وجوی وب در سرور ذخیره شد.');
       void loadServerAiConfig(adminToken);
+    }
+  };
+
+  const handleTestProxyNodes = async () => {
+    if (!adminToken) return;
+    setProxyTesting(true);
+    setProxyTestMsg('');
+    try {
+      const res = await fetch('/api/admin/proxy-test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تست پروکسی ناموفق بود.');
+      setProxyStatus((current) => ({ ...current, nodes: data.results || [] }));
+      setProxyTestMsg('تست سلامت نودها انجام شد.');
+    } catch (error) {
+      setProxyTestMsg(error instanceof Error ? error.message : 'تست سلامت نودها ناموفق بود.');
+    } finally {
+      setProxyTesting(false);
     }
   };
 
@@ -358,17 +400,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
           <div className="p-3 rounded-xl bg-slate-800/70 text-xs space-y-1">
             <p className="font-bold text-white">مدیر فعال: {adminUsername}</p>
             <p className="text-slate-400 truncate">
-              Firebase: {firebaseUser?.email || 'متصل نیست'}
+              YadakimoonAuth: {yadakimoonAuthUser?.email || 'متصل نیست'}
             </p>
-            {!firebaseUser && (
-              <button
-                type="button"
-                onClick={() => void signInWithGoogle().then(() => loadFirestoreAdminData())}
-                className="mt-1.5 w-full py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-[11px] cursor-pointer"
-              >
-                اتصال حساب Google مدیر
-              </button>
-            )}
           </div>
 
           <nav className="grid grid-cols-2 lg:grid-cols-1 gap-1.5 text-xs">
@@ -380,7 +413,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                 ['listings', 'نظارت آگهی‌های ۲۴ ساعته', Tag],
                 ['requests', 'درخواست‌های خرید و RFQ', ShieldCheck],
                 ['reports', 'گزارش‌های تخلف و پشتیبانی', Flag],
-                ['ai_ddg', 'تنظیمات هوش مصنوعی و DDG', Bot],
+                ['ai_web', 'تنظیمات هوش مصنوعی و جست‌وجوی وب', Bot],
                 ['audit', 'لاگ‌های ممیزی و امنیت', KeyRound],
               ] as Array<[AdminTab, string, React.ComponentType<{ className?: string }>]>
             ).map(([id, label, Icon]) => (
@@ -445,9 +478,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
           </form>
         )}
 
-        {firestoreNotice && (
+        {localDataNotice && (
           <div className="rounded-xl bg-slate-900 border border-slate-800 px-4 py-3 text-xs text-amber-300">
-            {firestoreNotice}
+            {localDataNotice}
           </div>
         )}
 
@@ -495,13 +528,13 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (!firebaseUser) return;
+                            if (!yadakimoonAuthUser) return;
                             void adminUpdateUserAccount(
                               u.uid,
                               { businessVerified: !u.businessVerified, accountStatus: 'ACTIVE' },
-                              firebaseUser.uid,
-                              firebaseUser.email || adminUsername,
-                            ).then(() => loadFirestoreAdminData());
+                              yadakimoonAuthUser.uid,
+                              yadakimoonAuthUser.email || adminUsername,
+                            ).then(() => loadLocalData());
                           }}
                           className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold cursor-pointer"
                         >
@@ -510,13 +543,13 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (!firebaseUser) return;
+                            if (!yadakimoonAuthUser) return;
                             void adminUpdateUserAccount(
                               u.uid,
                               { accountStatus: u.accountStatus === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED' },
-                              firebaseUser.uid,
-                              firebaseUser.email || adminUsername,
-                            ).then(() => loadFirestoreAdminData());
+                              yadakimoonAuthUser.uid,
+                              yadakimoonAuthUser.email || adminUsername,
+                            ).then(() => loadLocalData());
                           }}
                           className="px-2.5 py-1 rounded-lg border border-slate-700 text-rose-300 cursor-pointer"
                         >
@@ -536,7 +569,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!firebaseUser || !newPartName.trim() || !newPartOem.trim()) return;
+                if (!yadakimoonAuthUser || !newPartName.trim() || !newPartOem.trim()) return;
                 void adminCreatePart(
                   {
                     nameFa: newPartName.trim(),
@@ -546,8 +579,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                     oemNumber: newPartOem.trim(),
                     imageUrl: newPartImageUrl.trim() || undefined,
                   },
-                  firebaseUser.uid,
-                  firebaseUser.email || adminUsername,
+                  yadakimoonAuthUser.uid,
+                  yadakimoonAuthUser.email || adminUsername,
                 ).then(() => {
                   setNewPartName('');
                   setNewPartOem('');
@@ -570,25 +603,25 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                   <option key={c.id} value={c.id}>{c.nameFa}</option>
                 ))}
               </select>
-              {firebaseUser && (
+              {yadakimoonAuthUser && (
                 <MediaUploadField
                   scope="part"
-                  label="تصویر مرجع قطعه (Supabase Storage)"
+                  label="تصویر مرجع قطعه (YadakimoonMedia Storage)"
                   valueUrl={newPartImageUrl}
                   onChangeUrl={(url) => setNewPartImageUrl(url)}
                   allowVideo={false}
-                  supabaseConfigured={supabaseConfigured}
+                  mediaConfigured={mediaConfigured}
                 />
               )}
-              <button type="submit" disabled={!firebaseUser} className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs disabled:opacity-40 cursor-pointer">
-                ثبت قطعه در Firestore
+              <button type="submit" disabled={!yadakimoonAuthUser} className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs disabled:opacity-40 cursor-pointer">
+                ثبت قطعه در LocalData
               </button>
             </form>
 
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!firebaseUser || !newCatFa.trim()) return;
+                if (!yadakimoonAuthUser || !newCatFa.trim()) return;
                 void adminCreateCategory(
                   {
                     nameFa: newCatFa.trim(),
@@ -596,8 +629,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                     sortOrder: categories.length + 1,
                     isActive: true,
                   },
-                  firebaseUser.uid,
-                  firebaseUser.email || adminUsername,
+                  yadakimoonAuthUser.uid,
+                  yadakimoonAuthUser.email || adminUsername,
                 ).then(() => {
                   setNewCatFa('');
                   setNewCatEn('');
@@ -609,7 +642,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
               <h2 className="text-base font-bold">ایجاد دسته‌بندی تخصصی جدید</h2>
               <input type="text" required placeholder="نام فارسی دسته‌بندی" value={newCatFa} onChange={(e) => setNewCatFa(e.target.value)} className="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700 text-xs" />
               <input type="text" placeholder="نام انگلیسی" value={newCatEn} onChange={(e) => setNewCatEn(e.target.value)} className="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700 text-xs font-tech" />
-              <button type="submit" disabled={!firebaseUser} className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs disabled:opacity-40 cursor-pointer">
+              <button type="submit" disabled={!yadakimoonAuthUser} className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs disabled:opacity-40 cursor-pointer">
                 ثبت دسته‌بندی
               </button>
             </form>
@@ -634,9 +667,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (!firebaseUser) return;
-                            void adminUpdateListingStatus(l.id, 'ACTIVE', firebaseUser.uid, firebaseUser.email || adminUsername).then(
-                              () => loadFirestoreAdminData(),
+                            if (!yadakimoonAuthUser) return;
+                            void adminUpdateListingStatus(l.id, 'ACTIVE', yadakimoonAuthUser.uid, yadakimoonAuthUser.email || adminUsername).then(
+                              () => loadLocalData(),
                             );
                           }}
                           className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
@@ -646,9 +679,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (!firebaseUser) return;
-                            void adminUpdateListingStatus(l.id, 'REJECTED', firebaseUser.uid, firebaseUser.email || adminUsername).then(
-                              () => loadFirestoreAdminData(),
+                            if (!yadakimoonAuthUser) return;
+                            void adminUpdateListingStatus(l.id, 'REJECTED', yadakimoonAuthUser.uid, yadakimoonAuthUser.email || adminUsername).then(
+                              () => loadLocalData(),
                             );
                           }}
                           className="px-3 py-1 rounded-lg bg-rose-700 text-white font-semibold cursor-pointer"
@@ -664,9 +697,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
 
             <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-bold">تبلیغات رسانه‌ای ثبت‌شده در Supabase ({ads.length.toLocaleString('fa-IR')})</h2>
+                <h2 className="text-base font-bold">تبلیغات رسانه‌ای ثبت‌شده در YadakimoonMedia ({ads.length.toLocaleString('fa-IR')})</h2>
                 <span className="text-[11px] font-tech text-slate-400">
-                  Supabase: {supabaseConfigured ? 'Connected' : 'Secrets Pending'}
+                  YadakimoonMedia: {mediaConfigured ? 'Connected' : 'Secrets Pending'}
                 </span>
               </div>
               {ads.length === 0 ? (
@@ -729,9 +762,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        if (!firebaseUser) return;
-                        void adminResolveReport(rep.id, 'RESOLVED', 'بررسی و اقدام شد', firebaseUser.uid, firebaseUser.email || adminUsername).then(
-                          () => loadFirestoreAdminData(),
+                        if (!yadakimoonAuthUser) return;
+                        void adminResolveReport(rep.id, 'RESOLVED', 'بررسی و اقدام شد', yadakimoonAuthUser.uid, yadakimoonAuthUser.email || adminUsername).then(
+                          () => loadLocalData(),
                         );
                       }}
                       className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold cursor-pointer"
@@ -745,11 +778,11 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
           </div>
         )}
 
-        {activeTab === 'ai_ddg' && (
+        {activeTab === 'ai_web' && (
           <form onSubmit={(e) => void handleSaveAiConfig(e)} className="rounded-2xl bg-slate-900 border border-slate-800 p-6 max-w-2xl space-y-4">
-            <h1 className="text-lg font-bold">تنظیمات دستیار هوشمند (Gemini) و جست‌وجوی وب (DDG)</h1>
+            <h1 className="text-lg font-bold">تنظیمات دستیار هوشمند (YadakimoonAI) و جست‌وجوی وب (Web)</h1>
             <p className="text-xs text-slate-400">
-              وضعیت کلید GEMINI_API_KEY در سرور: {geminiConfigured ? 'پیکربندی‌شده و آماده' : 'در Secrets سرور تنظیم نشده است'}
+              وضعیت کلید YADAKIMOON_AI_API_KEY در سرور: {yadakimoonAIConfigured ? 'پیکربندی‌شده و آماده' : 'در Secrets سرور تنظیم نشده است'}
             </p>
             {configSavedMsg && (
               <p className="text-xs text-emerald-400 flex items-center gap-1">
@@ -766,9 +799,58 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
               <span>فعال بودن تحلیل تصویر قطعات</span>
             </label>
             <label className="flex items-center gap-2 text-xs cursor-pointer">
-              <input type="checkbox" checked={ddgEnabled} onChange={(e) => setDdgEnabled(e.target.checked)} />
-              <span>فعال بودن لایه جست‌وجوی وب (DDG Web Search)</span>
+              <input type="checkbox" checked={webEnabled} onChange={(e) => setWebEnabled(e.target.checked)} />
+              <span>فعال بودن لایه جست‌وجوی وب بومی</span>
             </label>
+            <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold">پروکسی خودکار و چرخش هوشمند</p>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    نودها بدون نمایش اطلاعات حساس تست، رتبه‌بندی و در خطاهای اتصال جایگزین می‌شوند.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleTestProxyNodes()}
+                  disabled={proxyTesting}
+                  className="px-4 py-2 rounded-xl border border-slate-600 text-xs font-semibold disabled:opacity-50"
+                >
+                  {proxyTesting ? 'در حال تست...' : 'تست سریع سلامت'}
+                </button>
+              </div>
+              <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={proxyAutoEnabled}
+                  onChange={(e) => setProxyAutoEnabled(e.target.checked)}
+                />
+                <span>فعال بودن سوئیچ خودکار در خطا، 403، 429 و تایم‌اوت</span>
+              </label>
+              {proxyTestMsg && <p className="text-xs text-amber-300">{proxyTestMsg}</p>}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {proxyStatus.nodes.length === 0 ? (
+                  <p className="text-xs text-slate-400 sm:col-span-2">
+                    نود پروکسی از تنظیمات سرور ثبت نشده است؛ اتصال مستقیم در اولویت باقی می‌ماند.
+                  </p>
+                ) : (
+                  proxyStatus.nodes.map((node) => (
+                    <div key={node.id} className="p-3 rounded-xl bg-slate-900 border border-slate-700 text-xs space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-tech truncate">{node.host}</span>
+                        <span className={node.healthy ? 'text-emerald-400' : node.healthy === false ? 'text-rose-400' : 'text-slate-400'}>
+                          {node.healthy ? 'سالم' : node.healthy === false ? 'ناموفق' : 'آزمون‌نشده'}
+                        </span>
+                      </div>
+                      <p className="text-slate-400">
+                        {node.protocol} · {node.latencyMs ? `${node.latencyMs} ms` : 'بدون تأخیر'} · شکست {node.failures}
+                      </p>
+                      {node.lastError && <p className="text-rose-300 line-clamp-2">{node.lastError}</p>}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
             <div>
               <label className="block text-xs text-slate-300 mb-1">سقف درخواست AI در دقیقه (Rate Limit به ازای هر IP)</label>
               <input type="number" min={1} max={120} value={aiRateLimitPerMin} onChange={(e) => setAiRateLimitPerMin(Number(e.target.value))} className="w-40 h-10 px-3 rounded-xl bg-slate-800 border border-slate-700 text-xs tabular-nums" />
@@ -801,9 +883,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
             </div>
 
             <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-3">
-              <h2 className="text-base font-bold">لاگ ممیزی Firestore</h2>
+              <h2 className="text-base font-bold">لاگ ممیزی LocalData</h2>
               {auditLogs.length === 0 ? (
-                <p className="text-xs text-slate-400">موردی در ممیزی Firestore یافت نشد.</p>
+                <p className="text-xs text-slate-400">موردی در ممیزی LocalData یافت نشد.</p>
               ) : (
                 <div className="divide-y divide-slate-800 text-xs">
                   {auditLogs.map((a) => (

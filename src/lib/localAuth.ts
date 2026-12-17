@@ -8,37 +8,6 @@ export interface LocalUser {
   verificationEmailSent?: boolean;
 }
 
-export interface ConfirmationResult {
-  confirm(code: string): Promise<LocalUser>;
-}
-
-interface GoogleTokenResponse {
-  access_token?: string;
-  error?: string;
-  error_description?: string;
-}
-
-interface GoogleTokenClient {
-  requestAccessToken(options?: { prompt?: string }): void;
-}
-
-declare global {
-  interface Window {
-    google?: {
-      accounts?: {
-        oauth2?: {
-          initTokenClient(config: {
-            client_id: string;
-            scope: string;
-            callback(response: GoogleTokenResponse): void;
-            error_callback?(error: { type?: string; message?: string }): void;
-          }): GoogleTokenClient;
-        };
-      };
-    };
-  }
-}
-
 const TOKEN_KEY = 'ydk_local_session';
 const API_BASE_URL = window.location.origin;
 const listeners = new Set<(user: LocalUser | null) => void>();
@@ -104,41 +73,20 @@ export const loginWithEmail = async (email: string, password: string): Promise<L
   return saveSession(payload.token, payload.user);
 };
 
-export async function signInWithGoogle(): Promise<LocalUser> {
-  const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim();
-  const oauth2 = window.google?.accounts?.oauth2;
-  if (!clientId || !oauth2) {
-    throw new Error('ورود Google هنوز آماده نیست. صفحه را رفرش کنید.');
-  }
-
-  const accessToken = await new Promise<string>((resolve, reject) => {
-    const client = oauth2.initTokenClient({
-      client_id: clientId,
-      scope: 'openid email profile',
-      callback(response) {
-        if (response.access_token) {
-          resolve(response.access_token);
-          return;
-        }
-        reject(new Error(response.error_description || response.error || 'ورود Google ناموفق بود.'));
-      },
-      error_callback(error) {
-        reject(new Error(error.message || 'ورود Google لغو یا مسدود شد.'));
-      },
-    });
-    client.requestAccessToken({ prompt: '' });
-  });
-
-  const payload = await request('/api/auth/google', {
+export async function resetPasswordByEmail(email: string): Promise<void> {
+  await request('/api/auth/reset', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accessToken }),
+    body: JSON.stringify({ email }),
   });
-  return saveSession(payload.token, payload.user);
 }
 
-export async function resetPasswordByEmail(_email: string): Promise<void> {
-  throw new Error('بازیابی رمز عبور در این نسخهٔ خودمیزبان غیرفعال است.');
+export async function resetPasswordWithToken(token: string, newPassword: string): Promise<void> {
+  await request('/api/auth/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, newPassword }),
+  });
 }
 
 export async function resendVerificationEmail(): Promise<void> {
@@ -148,10 +96,6 @@ export async function resendVerificationEmail(): Promise<void> {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
   });
-}
-
-export async function requestPhoneOtp(_phoneNumber: string, _recaptchaContainerId: string): Promise<ConfirmationResult> {
-  throw new Error('ورود با شماره تلفن در نسخهٔ خودمیزبان غیرفعال است.');
 }
 
 export async function logOut(): Promise<void> {
@@ -166,7 +110,7 @@ export async function logOut(): Promise<void> {
   notify(null);
 }
 
-export async function getFirebaseAuthHeaders(): Promise<Record<string, string>> {
+export async function getAuthHeaders(): Promise<Record<string, string>> {
   const token = getToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
