@@ -6,8 +6,6 @@ import dotenv from 'dotenv';
 import express from 'express';
 import mysql from 'mysql2/promise';
 import { GoogleGenAI } from '@google/genai';
-import { getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
@@ -22,13 +20,12 @@ const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toSt
 const UPLOAD_DIR = process.env.UPLOAD_DIR || '/var/www/yadakimoon/uploads';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || '';
 const GOOGLE_PROJECT_ID = process.env.GOOGLE_PROJECT_ID?.trim() || '';
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim() || '';
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME?.trim() || 'admin';
 const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD?.trim() || '';
 
 if (!DB_NAME) throw new Error('DB_NAME is invalid.');
 
-const admin = getApps().length ? getApps()[0] : initializeApp({ projectId: GOOGLE_PROJECT_ID || undefined });
-const firebaseAuth = GOOGLE_PROJECT_ID ? getAuth(admin) : null;
 const aiClient = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
 
 const DEFAULT_AGENT_SYSTEM_PROMPT = `
@@ -546,7 +543,7 @@ app.get('/api/health', async (_req, res) => {
       mysqlConfigured: true,
       mediaConfigured: true,
       geminiConfigured: Boolean(aiClient),
-      googleAuthConfigured: Boolean(firebaseAuth),
+      googleAuthConfigured: Boolean(GOOGLE_CLIENT_ID),
     },
   });
 });
@@ -589,15 +586,32 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.post('/api/auth/google', async (req, res) => {
-  if (!firebaseAuth) {
+  if (!GOOGLE_CLIENT_ID) {
     res.status(503).json({ error: 'Google Auth پیکربندی نشده است.' });
     return;
   }
+  const accessToken = String(req.body?.accessToken || '').trim();
+  if (!accessToken) {
+    res.status(400).json({ error: 'accessToken الزامی است.' });
+    return;
+  }
   try {
-    const decoded = await firebaseAuth.verifyIdToken(String(req.body?.idToken || ''));
-    const uid = `google_${decoded.uid}`;
-    const email = String(decoded.email || '').toLowerCase();
-    const displayName = String(decoded.name || '').slice(0, 255);
+    const googleResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!googleResponse.ok) {
+      res.status(401).json({ error: 'توکن گوگل معتبر نیست.' });
+      return;
+    }
+    const profile = await googleResponse.json();
+    const googleUid = String(profile.sub || '').trim();
+    const email = String(profile.email || '').trim().toLowerCase();
+    const displayName = String(profile.name || '').slice(0, 255);
+    if (!googleUid || !email) {
+      res.status(401).json({ error: 'اطلاعات حساب گوگل کامل نیست.' });
+      return;
+    }
+    const uid = `google_${googleUid}`;
     await pool.query(
       `INSERT INTO ym_auth_users(uid,email,password_hash,display_name,provider,email_verified,created_at,updated_at)
        VALUES (?, ?, NULL, ?, 'google', 1, ?, ?)

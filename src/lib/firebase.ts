@@ -1,24 +1,3 @@
-import { initializeApp } from 'firebase/app';
-import {
-  browserLocalPersistence,
-  getAuth,
-  GoogleAuthProvider,
-  getRedirectResult,
-  setPersistence,
-  signInWithRedirect,
-} from 'firebase/auth';
-
-const googleApp = initializeApp({
-  apiKey: import.meta.env.VITE_GOOGLE_API_KEY,
-  authDomain: import.meta.env.VITE_GOOGLE_AUTH_DOMAIN,
-  projectId: import.meta.env.VITE_GOOGLE_PROJECT_ID,
-  appId: import.meta.env.VITE_GOOGLE_APP_ID,
-  messagingSenderId: import.meta.env.VITE_GOOGLE_MESSAGING_SENDER_ID,
-});
-const googleAuth = getAuth(googleApp);
-const googleProvider = new GoogleAuthProvider();
-void setPersistence(googleAuth, browserLocalPersistence).catch(() => {});
-
 export interface LocalUser {
   uid: string;
   email: string;
@@ -32,11 +11,36 @@ export interface ConfirmationResult {
   confirm(code: string): Promise<LocalUser>;
 }
 
+interface GoogleTokenResponse {
+  access_token?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GoogleTokenClient {
+  requestAccessToken(options?: { prompt?: string }): void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        oauth2?: {
+          initTokenClient(config: {
+            client_id: string;
+            scope: string;
+            callback(response: GoogleTokenResponse): void;
+            error_callback?(error: { type?: string; message?: string }): void;
+          }): GoogleTokenClient;
+        };
+      };
+    };
+  }
+}
+
 const TOKEN_KEY = 'ydk_local_session';
-const GOOGLE_REDIRECT_KEY = 'ydk_google_redirect_pending';
 const API_BASE_URL = window.location.origin;
 const listeners = new Set<(user: LocalUser | null) => void>();
-let googleRedirectCompletionPromise: Promise<LocalUser | null> | null = null;
 
 function notify(user: LocalUser | null) {
   listeners.forEach((listener) => listener(user));
@@ -53,102 +57,29 @@ async function request(path: string, init: RequestInit = {}) {
   return payload;
 }
 
-async function saveSession(
-  token: string,
-  user: LocalUser,
-  shouldNotify = true,
-): Promise<LocalUser> {
+async function saveSession(token: string, user: LocalUser): Promise<LocalUser> {
   localStorage.setItem(TOKEN_KEY, token);
-  if (shouldNotify) notify(user);
+  notify(user);
   return user;
-}
-
-async function completeGoogleRedirect(): Promise<LocalUser | null> {
-  if (googleRedirectCompletionPromise) return googleRedirectCompletionPromise;
-
-  googleRedirectCompletionPromise = (async () => {
-    let authReadyTimeoutId: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        googleAuth.authStateReady(),
-        new Promise<null>((resolve) => {
-          authReadyTimeoutId = setTimeout(() => resolve(null), 3000);
-        }),
-      ]);
-    } finally {
-      if (authReadyTimeoutId) clearTimeout(authReadyTimeoutId);
-    }
-    let redirectUser = googleAuth.currentUser;
-
-    if (!redirectUser) {
-      let timeoutId: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const redirectResult = await Promise.race([
-          getRedirectResult(googleAuth),
-          new Promise<null>((resolve) => {
-            timeoutId = setTimeout(() => resolve(null), 3000);
-          }),
-        ]);
-        redirectUser = redirectResult?.user ?? googleAuth.currentUser;
-      } finally {
-        if (timeoutId) clearTimeout(timeoutId);
-      }
-    }
-
-    if (!redirectUser) {
-      for (let attempt = 0; attempt < 10 && !redirectUser; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        redirectUser = googleAuth.currentUser;
-      }
-    }
-
-    if (!redirectUser) return null;
-    const idToken = await redirectUser.getIdToken();
-    const payload = await request('/api/auth/google', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken }),
-    });
-    await saveSession(payload.token, payload.user, false);
-    return payload.user as LocalUser;
-  })();
-
-  return googleRedirectCompletionPromise;
 }
 
 export function onAuthStateChanged(callback: (user: LocalUser | null) => void): () => void {
   listeners.add(callback);
   const token = getToken();
-  const googleRedirectPending = localStorage.getItem(GOOGLE_REDIRECT_KEY) === '1';
   void (async () => {
-    if (token && !googleRedirectPending) {
-      try {
-        const payload = await request('/api/auth/me', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        callback(payload.user as LocalUser);
-        return;
-      } catch {
-        localStorage.removeItem(TOKEN_KEY);
-      }
+    if (!token) {
+      callback(null);
+      return;
     }
-
-    if (googleRedirectPending) {
-      try {
-        const localUser = await completeGoogleRedirect();
-        if (localUser) {
-          callback(localUser);
-          return;
-        }
-      } catch (error) {
-        console.error('Google redirect completion failed:', error);
-        localStorage.removeItem(TOKEN_KEY);
-      } finally {
-        localStorage.removeItem(GOOGLE_REDIRECT_KEY);
-      }
+    try {
+      const payload = await request('/api/auth/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      callback(payload.user as LocalUser);
+    } catch {
+      localStorage.removeItem(TOKEN_KEY);
+      callback(null);
     }
-
-    callback(null);
   })();
   return () => listeners.delete(callback);
 }
@@ -171,11 +102,37 @@ export const loginWithEmail = async (email: string, password: string): Promise<L
   return saveSession(payload.token, payload.user);
 };
 
-export async function signInWithGoogle(): Promise<void> {
-  await setPersistence(googleAuth, browserLocalPersistence);
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.setItem(GOOGLE_REDIRECT_KEY, '1');
-  await signInWithRedirect(googleAuth, googleProvider);
+export async function signInWithGoogle(): Promise<LocalUser> {
+  const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim();
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!clientId || !oauth2) {
+    throw new Error('ورود Google هنوز آماده نیست. صفحه را رفرش کنید.');
+  }
+
+  const accessToken = await new Promise<string>((resolve, reject) => {
+    const client = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: 'openid email profile',
+      callback(response) {
+        if (response.access_token) {
+          resolve(response.access_token);
+          return;
+        }
+        reject(new Error(response.error_description || response.error || 'ورود Google ناموفق بود.'));
+      },
+      error_callback(error) {
+        reject(new Error(error.message || 'ورود Google لغو یا مسدود شد.'));
+      },
+    });
+    client.requestAccessToken({ prompt: '' });
+  });
+
+  const payload = await request('/api/auth/google', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ accessToken }),
+  });
+  return saveSession(payload.token, payload.user);
 }
 
 export async function resetPasswordByEmail(_email: string): Promise<void> {

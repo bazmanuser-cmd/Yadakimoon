@@ -79,7 +79,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setErrorMsg('');
     setStatusMsg('');
     try {
-      await signInWithGoogle();
+      const user = await signInWithGoogle();
+      onAuthenticated?.(user);
       setStatusMsg('ورود با حساب گوگل با موفقیت انجام شد.');
     } catch (err) {
       setErrorMsg(mapAuthError(err));
