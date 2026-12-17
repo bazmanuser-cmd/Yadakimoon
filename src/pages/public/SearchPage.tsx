@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bookmark, CheckCircle2, Copy, ExternalLink, Filter, Globe, Search, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { Bookmark, CheckCircle2, Copy, ExternalLink, Filter, Globe, Search, Share2, ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import { PartImage } from '../../components/PartImage';
 import { getAuthHeaders } from '../../lib/localAuth';
 import { MobileBottomSheet } from '../../layouts/mobile/AndroidAppShell';
@@ -49,6 +49,12 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   const [webFallbackUrl, setWebFallbackUrl] = useState('');
   const [webDisclaimer, setWebDisclaimer] = useState('');
   const [webError, setWebError] = useState('');
+  const [webKind, setWebKind] = useState<'all' | 'images' | 'videos' | 'news' | 'articles' | 'documents' | 'sites'>('all');
+  const [webDate, setWebDate] = useState<'any' | 'day' | 'week' | 'month' | 'year'>('any');
+  const [webSort, setWebSort] = useState<'relevance' | 'source'>('relevance');
+  const [webPage, setWebPage] = useState(0);
+  const [webHasMore, setWebHasMore] = useState(false);
+  const [webLoadingMore, setWebLoadingMore] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [savedWebUrls, setSavedWebUrls] = useState<Set<string>>(() => {
     try {
@@ -93,30 +99,48 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     [listings, query, categoryId, brand, city, condition, sellerRole, inStockOnly, verifiedOnly, sortBy],
   );
 
-  const runWebSearch = async (qOverride?: string) => {
+  const runWebSearch = async (qOverride?: string, pageOverride = 0) => {
     const targetQ = (qOverride ?? query).trim();
     if (!targetQ) return;
-    setWebLoading(true);
+    const loadingMore = pageOverride > 0;
+    if (loadingMore) setWebLoadingMore(true);
+    else setWebLoading(true);
     setWebError('');
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(`/api/search/web?q=${encodeURIComponent(targetQ)}`, { headers });
+      const params = new URLSearchParams({
+        q: targetQ,
+        kind: webKind,
+        date: webDate,
+        page: String(pageOverride),
+      });
+      const res = await fetch(`/api/search/web?${params.toString()}`, { headers });
       const data = await res.json();
       if (!res.ok) {
         setWebError(data.error || 'خطا در جست‌وجوی وب.');
-        setWebResults([]);
+        if (!loadingMore) setWebResults([]);
       } else {
-        setWebResults(data.results || []);
+        setWebResults((current) => (loadingMore ? [...current, ...(data.results || [])] : data.results || []));
         setWebFallbackUrl(data.directSearchUrl || `/search?q=${encodeURIComponent(targetQ)}`);
         setWebDisclaimer(data.disclaimer || '');
+        setWebHasMore(Boolean(data.hasMore));
+        setWebPage(pageOverride);
       }
     } catch {
       setWebError('خطای شبکه هنگام اتصال به لایه جست‌وجوی وب.');
       setWebFallbackUrl(`/search?q=${encodeURIComponent(targetQ)}`);
     } finally {
-      setWebLoading(false);
+      if (loadingMore) setWebLoadingMore(false);
+      else setWebLoading(false);
     }
   };
+
+  const sortedWebResults = useMemo(() => {
+    if (webSort === 'source') {
+      return [...webResults].sort((a, b) => a.sourceHost.localeCompare(b.sourceHost, 'fa'));
+    }
+    return webResults;
+  }, [webResults, webSort]);
 
   const copyResultUrl = async (url: string) => {
     try {
@@ -125,6 +149,21 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       window.setTimeout(() => setCopiedUrl(''), 1600);
     } catch {
       setWebError('کپی لینک در مرورگر فعلی پشتیبانی نمی‌شود.');
+    }
+  };
+
+  const shareResult = async (url: string, title: string) => {
+    try {
+      if (navigator.share) {
+        await navigator.share({ title, text: title, url });
+      } else {
+        await navigator.clipboard.writeText(url);
+        setCopiedUrl(url);
+        window.setTimeout(() => setCopiedUrl(''), 1600);
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      setWebError('اشتراک‌گذاری نتیجه در مرورگر فعلی پشتیبانی نمی‌شود.');
     }
   };
 
@@ -290,7 +329,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (tab === 'WEB') void runWebSearch();
+            if (tab === 'WEB') void runWebSearch(query, 0);
           }}
           className="flex gap-2"
         >
@@ -324,6 +363,52 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             </button>
           )}
         </form>
+
+        {tab === 'WEB' && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <label className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
+              <span>نوع محتوای مورد جست‌وجو</span>
+              <select
+                value={webKind}
+                onChange={(e) => setWebKind(e.target.value as typeof webKind)}
+                className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+              >
+                <option value="all">همه نتایج وب</option>
+                <option value="images">تصاویر و صفحات تصویری</option>
+                <option value="videos">ویدئوها</option>
+                <option value="news">اخبار</option>
+                <option value="articles">مقالات و مطالب</option>
+                <option value="documents">فایل‌ها و اسناد</option>
+                <option value="sites">وب‌سایت‌ها و دامنه‌ها</option>
+              </select>
+            </label>
+            <label className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
+              <span>بازه انتشار</span>
+              <select
+                value={webDate}
+                onChange={(e) => setWebDate(e.target.value as typeof webDate)}
+                className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+              >
+                <option value="any">هر زمان</option>
+                <option value="day">۲۴ ساعت گذشته</option>
+                <option value="week">۷ روز گذشته</option>
+                <option value="month">۳۰ روز گذشته</option>
+                <option value="year">یک سال گذشته</option>
+              </select>
+            </label>
+            <label className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
+              <span>مرتب‌سازی نتایج</span>
+              <select
+                value={webSort}
+                onChange={(e) => setWebSort(e.target.value as typeof webSort)}
+                className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+              >
+                <option value="relevance">مرتبط‌ترین</option>
+                <option value="source">نام منبع</option>
+              </select>
+            </label>
+          </div>
+        )}
 
         {!isMobile && tab === 'INTERNAL' && (
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800">{FilterControls}</div>
@@ -422,9 +507,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
           {webLoading && <p className="text-sm text-slate-500">در حال جست‌وجو در جست‌وجوی وب...</p>}
           {webError && <p className="text-sm text-rose-600 dark:text-rose-400">{webError}</p>}
 
-          {!webLoading && webResults.length > 0 && (
+          {!webLoading && sortedWebResults.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {webResults.map((item, idx) => {
+              {sortedWebResults.map((item, idx) => {
                 const safeHref = sanitizeExternalUrl(item.url);
                 if (!safeHref) return null;
                 return (
@@ -432,11 +517,19 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                     key={`${safeHref}-${idx}`}
                     className="min-h-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-950/40 overflow-hidden flex flex-col"
                   >
-                    <PartImage
-                      src={item.imageUrl}
-                      alt={item.title}
-                      className="w-full aspect-[4/3] object-cover"
-                    />
+                    <a
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`باز کردن ${item.title}`}
+                      className="block"
+                    >
+                      <PartImage
+                        src={item.imageUrl}
+                        alt={item.title}
+                        className="w-full aspect-square object-cover"
+                      />
+                    </a>
                     <div className="p-4 flex flex-col flex-1 gap-3">
                       <div className="space-y-1.5">
                         <p className="text-[11px] font-tech text-emerald-700 dark:text-emerald-400 truncate">
@@ -467,6 +560,14 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                         </button>
                         <button
                           type="button"
+                          onClick={() => void shareResult(safeHref, item.title)}
+                          aria-label="اشتراک‌گذاری نتیجه"
+                          className="min-w-10 min-h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center"
+                        >
+                          <Share2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => toggleSavedResult(safeHref)}
                           aria-label="ذخیره نتیجه"
                           className={`min-w-10 min-h-10 px-3 rounded-xl border flex items-center justify-center ${
@@ -482,6 +583,44 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {!webLoading && webResults.length > 0 && webHasMore && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => void runWebSearch(query, webPage + 1)}
+                disabled={webLoadingMore}
+                className="min-h-11 px-5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-semibold disabled:opacity-50"
+              >
+                {webLoadingMore ? 'در حال بارگذاری...' : 'نمایش نتایج بیشتر'}
+              </button>
+            </div>
+          )}
+
+          {!webLoading && query.trim() && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">جست‌وجوهای مرتبط</p>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  `${query.trim()} مقاله`,
+                  `${query.trim()} ویدئو`,
+                  `${query.trim()} pdf`,
+                ].map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    onClick={() => {
+                      setQuery(suggestion);
+                      void runWebSearch(suggestion, 0);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-200"
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

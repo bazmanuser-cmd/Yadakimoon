@@ -1,4 +1,4 @@
-import type { Listing, MatchResult, PurchaseRequest, UserProfile } from '../../types/domain';
+import type { InventoryItem, Listing, MatchResult, PurchaseRequest, UserProfile } from '../../types/domain';
 import { isListingExpired } from '../listings/expiry';
 import { normalizeCode, normalizeSearchText } from '../parts/searchEngine';
 
@@ -91,4 +91,46 @@ export function matchRequestToListings(
 
   results.sort((a, b) => b.score - a.score || a.listing.priceToman - b.listing.priceToman);
   return results;
+}
+
+export interface InventoryMatchResult {
+  inventory: InventoryItem;
+  score: number;
+  reasons: string[];
+}
+
+export function matchRequestToInventory(
+  request: PurchaseRequest,
+  inventory: InventoryItem[],
+): InventoryMatchResult[] {
+  const reqOem = normalizeCode(request.oemCode ?? '');
+  const reqTech = normalizeCode(request.technicalCode ?? '');
+  const reqPartName = normalizeSearchText(request.partName);
+  const results: InventoryMatchResult[] = [];
+  for (const item of inventory) {
+    if (item.stockQty < request.quantity) continue;
+    let score = 0;
+    const reasons: string[] = [];
+    const itemCodes = [item.oemCode ?? '', item.sku].map(normalizeCode).filter(Boolean);
+    if (reqOem && itemCodes.includes(reqOem)) {
+      score += 45;
+      reasons.push('تطابق دقیق کد OEM');
+    } else if (reqTech && itemCodes.includes(reqTech)) {
+      score += 40;
+      reasons.push('تطابق کد فنی');
+    }
+    const itemName = normalizeSearchText(item.partName);
+    if (reqPartName && (itemName.includes(reqPartName) || reqPartName.includes(itemName))) {
+      score += 25;
+      reasons.push('تطابق نام قطعه');
+    }
+    if (item.stockQty >= request.quantity) {
+      score += 10;
+      reasons.push('موجودی کافی');
+    }
+    if (score >= 20) {
+      results.push({ inventory: item, score: Math.min(100, score), reasons });
+    }
+  }
+  return results.sort((a, b) => b.score - a.score);
 }

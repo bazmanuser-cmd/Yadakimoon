@@ -94,6 +94,9 @@ export function parseInventoryCsv(csvText: string): CsvParseResult {
 export function buildExcelCompatibleCsv(headers: string[], rows: Array<Array<string | number>>): string {
   const escapeCell = (val: string | number) => {
     const str = String(val ?? '');
+    if (typeof val === 'string' && /^\s*[=+\-@]/.test(str)) {
+      return `'${str.replace(/"/g, '""')}`;
+    }
     if (str.includes(',') || str.includes('"') || str.includes('\n')) {
       return `"${str.replace(/"/g, '""')}"`;
     }

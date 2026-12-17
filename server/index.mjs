@@ -4,34 +4,54 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
-import mysql from 'mysql2/promise';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI } from '@google/genai';
-import { ProxyAgent, fetch as undiciFetch } from 'undici';
+import { Agent, ProxyAgent, fetch as undiciFetch } from 'undici';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import nodeFetch from 'node-fetch';
+import { createPinnedLookup, isSafeExternalUrl, resolveRedirectUrl } from './networkPolicy.mjs';
+import { buildWebSearchTerms } from './searchQuery.mjs';
+import {
+  classifySearchError,
+  deduplicateSearchResults,
+  normalizeSearchProviderResults,
+  parseBingSearchHtml,
+  parseDuckDuckGoSearchHtml,
+  parseSearchProviders,
+  sanitizeHttpUrl,
+  searchWithFallback,
+} from './searchProvider.mjs';
+import {
+  classifyGeminiError,
+  selectAvailableGeminiModel,
+} from './geminiDiagnostics.mjs';
+import {
+  checkDatabaseConnection,
+  createDatabasePool,
+  databaseConfigSummary,
+  formatDatabaseError,
+  resolveDatabaseConfig,
+} from './database.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DIST_DIR = path.join(__dirname, '..', 'dist');
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
 const PORT = Number(process.env.PORT || 3001);
-const DB_HOST = process.env.DB_HOST || '127.0.0.1';
-const DB_PORT = Number(process.env.DB_PORT || 3306);
-const DB_USER = process.env.DB_USER || 'yadakimoon';
-const DB_PASSWORD = process.env.DB_PASSWORD || '';
-const DB_NAME = (process.env.DB_NAME || 'yadakimoon').replace(/[^a-zA-Z0-9_]/g, '');
+const databaseConfig = resolveDatabaseConfig(process.env);
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const UPLOAD_DIR = process.env.UPLOAD_DIR || '/var/www/yadakimoon/uploads';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || '';
 const GOOGLE_PROJECT_ID = process.env.GOOGLE_PROJECT_ID?.trim() || '';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim() || '';
-const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'models/gemini-2.5-flash-lite';
+const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || '';
 const GEMINI_PROXY_URL =
   process.env.GEMINI_PROXY_URL?.trim() ||
   process.env.HTTPS_PROXY?.trim() ||
   process.env.HTTP_PROXY?.trim() ||
   process.env.ALL_PROXY?.trim() ||
   '';
+const searchProviders = parseSearchProviders(process.env);
 const PROXY_URLS = [
   GEMINI_PROXY_URL,
   ...(process.env.PROXY_URLS || '')
@@ -48,8 +68,6 @@ const SMTP_FROM = process.env.SMTP_FROM?.trim() || 'Yadakimoon <noreply@localhos
 const APP_URL = (process.env.APP_URL?.trim() || 'http://94.184.11.210').replace(/\/+$/, '');
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME?.trim() || 'admin';
 const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD?.trim() || '';
-
-if (!DB_NAME) throw new Error('DB_NAME is invalid.');
 
 function createGeminiFetch(proxyUrl) {
   if (!proxyUrl) return undefined;
@@ -77,6 +95,30 @@ function createAiClient(proxyUrl = '') {
 }
 
 const proxyNodes = new Map();
+const searchProviderStats = new Map();
+const runtimeEvents = [];
+const directRoute = {
+  healthy: null,
+  latencyMs: null,
+  failures: 0,
+  successes: 0,
+  lastChecked: null,
+  lastError: '',
+  windowStarted: Date.now(),
+};
+
+function recordRuntimeEvent(event, detail = '') {
+  runtimeEvents.unshift({
+    id: crypto.randomBytes(8).toString('hex'),
+    event,
+    detail: String(detail)
+      .replace(/(?:https?|socks5?h?):\/\/\S+/gi, '[url]')
+      .replace(/\b(?:Bearer\s+)?[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
+      .slice(0, 240),
+    createdAt: Date.now(),
+  });
+  if (runtimeEvents.length > 100) runtimeEvents.length = 100;
+}
 
 function normalizeProxyUrl(rawUrl) {
   try {
@@ -103,6 +145,7 @@ function registerProxyNodes(urls) {
         successes: 0,
         lastChecked: null,
         lastError: '',
+        windowStarted: Date.now(),
       });
     }
   }
@@ -128,6 +171,15 @@ function proxyPublicStatus(node) {
 function proxyStatus() {
   return {
     autoEnabled: runtimeConfig.proxyAutoEnabled !== false,
+    mode: runtimeConfig.proxyMode || 'auto',
+    direct: {
+      healthy: directRoute.healthy,
+      latencyMs: directRoute.latencyMs,
+      failures: directRoute.failures,
+      successes: directRoute.successes,
+      lastChecked: directRoute.lastChecked,
+      lastError: directRoute.lastError,
+    },
     nodes: [...proxyNodes.values()]
       .map(proxyPublicStatus)
       .sort((a, b) => {
@@ -161,8 +213,12 @@ function syncProxyNodes() {
 }
 
 function proxyCandidates() {
-  const candidates = [{ proxyUrl: '', healthy: true, latencyMs: 0 }];
-  if (runtimeConfig.proxyAutoEnabled === false) return candidates;
+  const candidates = [{
+    proxyUrl: '',
+    healthy: directRoute.healthy !== false,
+    latencyMs: directRoute.latencyMs ?? 999_999,
+  }];
+  if (runtimeConfig.proxyAutoEnabled === false || runtimeConfig.proxyMode === 'direct') return candidates;
   for (const node of proxyNodes.values()) {
     candidates.push({
       proxyUrl: node.url,
@@ -171,15 +227,22 @@ function proxyCandidates() {
     });
   }
   return candidates.sort((a, b) => {
-    if (a.proxyUrl === '') return -1;
-    if (b.proxyUrl === '') return 1;
     if (a.healthy !== b.healthy) return a.healthy ? -1 : 1;
     return a.latencyMs - b.latencyMs;
   });
 }
 
 function recordProxyResult(proxyUrl, success, latencyMs, error = '') {
-  if (!proxyUrl) return;
+  if (!proxyUrl) {
+    directRoute.healthy = success;
+    directRoute.latencyMs = success ? latencyMs : directRoute.latencyMs;
+    directRoute.lastChecked = Date.now();
+    directRoute.lastError = success ? '' : String(error).slice(0, 180);
+    if (success) directRoute.successes += 1;
+    else directRoute.failures += 1;
+    if (!success) recordRuntimeEvent('proxy-direct-failure', error);
+    return;
+  }
   const node = proxyNodes.get(proxyUrl);
   if (!node) return;
   node.healthy = success;
@@ -192,13 +255,19 @@ function recordProxyResult(proxyUrl, success, latencyMs, error = '') {
         .slice(0, 180);
   if (success) node.successes += 1;
   else node.failures += 1;
+  if (!success) recordRuntimeEvent('proxy-node-failure', error);
 }
 
 async function fetchThroughCandidate(proxyUrl, url, init = {}, timeoutMs = 10_000) {
   const started = Date.now();
   let timer;
   try {
-    const fetchFn = proxyUrl ? createGeminiFetch(proxyUrl) : fetch;
+    if (!(await isSafeExternalUrl(url))) {
+      throw new Error('External host is blocked by network policy');
+    }
+    const fetchFn = proxyUrl
+      ? createGeminiFetch(proxyUrl)
+      : (input, init) => undiciFetch(input, { ...init, dispatcher: pinnedDirectDispatcher });
     const response = await Promise.race([
       fetchFn(url, init),
       new Promise((_, reject) => {
@@ -217,10 +286,31 @@ async function fetchThroughCandidate(proxyUrl, url, init = {}, timeoutMs = 10_00
 }
 
 async function fetchWithProxyRotation(url, init = {}, timeoutMs = 10_000) {
+  if (!(await isSafeExternalUrl(url))) {
+    throw new Error('External host is blocked by network policy');
+  }
+
   let lastError;
   for (const candidate of proxyCandidates()) {
     try {
-      const response = await fetchThroughCandidate(candidate.proxyUrl, url, init, timeoutMs);
+      let targetUrl = url;
+      let response;
+      for (let redirectCount = 0; redirectCount < 5; redirectCount += 1) {
+        response = await fetchThroughCandidate(
+          candidate.proxyUrl,
+          targetUrl,
+          { ...init, redirect: 'manual' },
+          timeoutMs,
+        );
+        if (![301, 302, 303, 307, 308].includes(response.status)) break;
+        const location = response.headers.get('location');
+        if (!location) throw new Error('Redirect response has no Location header');
+        targetUrl = await resolveRedirectUrl(location, targetUrl);
+        if (!targetUrl) {
+          throw new Error('Redirect target is blocked by network policy');
+        }
+      }
+      if (!response) throw new Error('External request returned no response');
       if ([403, 429].includes(response.status)) {
         recordProxyResult(candidate.proxyUrl, false, 0, `External request rejected with ${response.status}`);
         throw new Error(`External request rejected with ${response.status}`);
@@ -231,6 +321,192 @@ async function fetchWithProxyRotation(url, init = {}, timeoutMs = 10_000) {
     }
   }
   throw lastError || new Error('No network route available');
+}
+
+function providerStatus() {
+  return searchProviders.map((provider, priority) => {
+    const stats = searchProviderStats.get(provider.id) || {
+      attempts: 0,
+      successes: 0,
+      failures: 0,
+      latencyMs: null,
+      lastChecked: null,
+      lastError: '',
+      windowStarted: Date.now(),
+    };
+    return { id: provider.id, host: provider.host, priority, ...stats };
+  });
+}
+
+async function validateSearchImage(url) {
+  if (!url || !(await isSafeExternalUrl(url))) return '';
+  try {
+    const response = await fetchWithProxyRotation(url, { method: 'HEAD' }, 4_000);
+    const contentType = response.headers.get('content-type') || '';
+    return response.ok && contentType.startsWith('image/') ? url : '';
+  } catch {
+    return '';
+  }
+}
+
+async function fetchConfiguredSearchProvider(provider, query, page) {
+  const started = Date.now();
+  const stats = searchProviderStats.get(provider.id) || {
+    attempts: 0,
+    successes: 0,
+    failures: 0,
+    latencyMs: null,
+    lastChecked: null,
+    lastError: '',
+    windowStarted: Date.now(),
+  };
+  stats.attempts += 1;
+  if (Date.now() - stats.windowStarted >= 60_000) {
+    stats.attempts = 0;
+    stats.windowStarted = Date.now();
+  }
+  if (stats.attempts > 30) {
+    stats.failures += 1;
+    stats.lastError = 'Provider rate limit reached';
+    stats.lastChecked = Date.now();
+    searchProviderStats.set(provider.id, stats);
+    throw new Error('Configured search provider rate limit reached');
+  }
+  try {
+    const providerUrl = new URL(provider.url);
+    providerUrl.searchParams.set('q', query);
+    providerUrl.searchParams.set('page', String(page));
+    const response = await fetchWithProxyRotation(providerUrl.toString(), {
+      headers: {
+        Accept: 'application/json',
+        ...(provider.key ? { Authorization: `Bearer ${provider.key}` } : {}),
+      },
+    }, 10_000);
+    if (!response.ok) throw new Error(`Configured search provider returned ${response.status}`);
+    const payload = await response.json();
+    const normalized = await Promise.all(normalizeSearchProviderResults(payload)
+      .map(async (item) => {
+        const url = sanitizeHttpUrl(item.url);
+        const imageUrl = sanitizeHttpUrl(item.imageUrl) || '';
+        return url && await isSafeExternalUrl(url)
+          ? { ...item, url, imageUrl, sourceHost: new URL(url).host }
+          : null;
+      }));
+    const withImages = await Promise.all(
+      normalized.filter(Boolean).map(async (item) => ({
+        ...item,
+        imageUrl: await validateSearchImage(item.imageUrl),
+      })),
+    );
+    stats.successes += 1;
+    stats.latencyMs = Date.now() - started;
+    stats.lastChecked = Date.now();
+    stats.lastError = '';
+    searchProviderStats.set(provider.id, stats);
+    return withImages;
+  } catch (error) {
+    stats.failures += 1;
+    stats.latencyMs = Date.now() - started;
+    stats.lastChecked = Date.now();
+    stats.lastError = classifySearchError(error).message;
+    searchProviderStats.set(provider.id, stats);
+    throw error;
+  }
+}
+
+async function fetchBingFallback(query, page) {
+  const first = page * 8 + 1;
+  const response = await fetchWithProxyRotation(
+    `https://www.bing.com/search?q=${encodeURIComponent(query)}&first=${first}&count=8`,
+    {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Yadakimoon/1.0)',
+        Accept: 'text/html',
+      },
+    },
+    10_000,
+  );
+  if (!response.ok) throw new Error(`Bing returned HTTP ${response.status}`);
+  const html = await response.text();
+  const results = parseBingSearchHtml(html);
+  if (results.length === 0) return [];
+  return Promise.all(
+    results.map(async (result) => {
+      const preview = await fetchResultPreview(result.url);
+      return {
+        ...result,
+        snippet: result.snippet || preview.snippet || 'خلاصه‌ای برای این نتیجه در دسترس نیست.',
+        imageUrl: preview.imageUrl || '',
+      };
+    }),
+  );
+}
+
+async function diagnoseWebSearch() {
+  const started = Date.now();
+  if (!runtimeConfig.ddgEnabled) {
+    return {
+      enabled: false,
+      reachable: false,
+      latencyMs: null,
+      errorCode: 'WEB_DISABLED',
+      error: 'جست‌وجوی وب در تنظیمات سرور غیرفعال است.',
+      checkedAt: Date.now(),
+    };
+  }
+  try {
+    const health = await searchWithFallback([
+      {
+        name: 'duckduckgo',
+        search: async () => {
+          const response = await fetchWithProxyRotation(
+            'https://html.duckduckgo.com/html/?q=yadakimoon+health',
+            { headers: { 'User-Agent': 'Yadakimoon/1.0', Accept: 'text/html' } },
+            8_000,
+          );
+          if (!response.ok || response.status === 202) throw new Error(`DuckDuckGo returned HTTP ${response.status}`);
+          const html = await response.text();
+          const results = parseDuckDuckGoSearchHtml(html);
+          if (!results.length) throw new Error('DuckDuckGo returned no valid results');
+          return results;
+        },
+      },
+      {
+        name: 'bing',
+        search: () => fetchBingFallback('yadakimoon health', 0),
+      },
+    ]);
+    if (!health.source) throw health.errors.at(-1)?.error || new Error('No web search source returned a successful response');
+    return {
+      enabled: true,
+      reachable: true,
+      source: health.source,
+      latencyMs: Date.now() - started,
+      errorCode: '',
+      error: '',
+      checkedAt: Date.now(),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const code = /timed out/i.test(message)
+      ? 'TIMEOUT'
+      : /429|rate/i.test(message)
+        ? 'RATE_LIMITED'
+        : 'SOURCE_UNAVAILABLE';
+    return {
+      enabled: true,
+      reachable: false,
+      latencyMs: Date.now() - started,
+      errorCode: code,
+      source: 'none',
+      error: code === 'TIMEOUT'
+        ? 'پاسخ DuckDuckGo بیش از زمان مجاز طول کشید.'
+        : code === 'RATE_LIMITED'
+          ? 'DuckDuckGo محدودیت درخواست اعمال کرده است.'
+          : 'DuckDuckGo در دسترس نیست.',
+      checkedAt: Date.now(),
+    };
+  }
 }
 
 async function testProxyNode(proxyUrl) {
@@ -272,43 +548,130 @@ const DEFAULT_AGENT_SYSTEM_PROMPT = `
 نتیجهٔ ابزار را خلاصه کن، منبع یا جدول را ذکر کن، و اقدام‌های بعدی عملی پیشنهاد بده. اگر کاربر خواست دادهٔ خصوصی دیگری را ببین، درخواست را رد کن.
 `;
 
+async function discoverGeminiModel(requestedModel = '') {
+  if (!aiClient) return { activeModel: '', availableModels: [] };
+  const pager = await aiClient.models.list({ config: { pageSize: 100 } });
+  const availableModels = [];
+  for await (const model of pager) {
+    if (model?.name) {
+      availableModels.push({
+        name: model.name,
+        supportedGenerationMethods: model.supportedGenerationMethods,
+      });
+    }
+  }
+  const activeModel = selectAvailableGeminiModel(
+    availableModels,
+    requestedModel || runtimeConfig.geminiModel || GEMINI_MODEL,
+  );
+  if (activeModel && runtimeConfig.geminiModel !== activeModel) {
+    runtimeConfig.geminiModel = activeModel;
+    await pool.query(
+      `INSERT INTO ym_runtime_config(config_key,config_value,updated_at) VALUES ('platform', ?, ?)
+       ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_at = VALUES(updated_at)`,
+      [JSON.stringify(runtimeConfig), Date.now()],
+    );
+  }
+  return { activeModel, availableModels: availableModels.map((model) => model.name) };
+}
+
 async function generateGeminiText(prompt) {
   if (!aiClient) throw new Error('GEMINI_API_KEY is not configured');
-  const fallbackModels = [
-    GEMINI_MODEL,
-    'models/gemini-2.5-flash-lite',
-    'models/gemini-2.0-flash-lite',
-  ].filter((model, index, models) => model && models.indexOf(model) === index);
+  const { activeModel } = await discoverGeminiModel();
+  if (!activeModel) throw new Error('No compatible Gemini model is available');
   let lastError;
   for (const candidate of proxyCandidates()) {
     const client = candidate.proxyUrl ? createAiClient(candidate.proxyUrl) : aiClient;
-    for (const model of fallbackModels) {
-      let timer;
-      try {
-        const response = await Promise.race([
-          client.models.generateContent({
-            model,
-            contents: prompt,
-          }),
-          new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error('Gemini request timed out')), 30_000);
-          }),
-        ]);
-        recordProxyResult(candidate.proxyUrl, true, 0);
-        return response;
-      } catch (error) {
-        lastError = error;
-        recordProxyResult(candidate.proxyUrl, false, 0, error instanceof Error ? error.message : String(error));
-        const status = Number(error?.status || error?.code || 0);
-        const message = error instanceof Error ? error.message : String(error);
-        const isNetworkFailure = /proxy|socks|tunnel|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|timed out|fetch failed/i.test(message);
-        if (status !== 403 && status !== 404 && status !== 429 && !isNetworkFailure) throw error;
-      } finally {
-        if (timer) clearTimeout(timer);
+    let timer;
+    try {
+      const response = await Promise.race([
+        client.models.generateContent({
+          model: activeModel,
+          contents: prompt,
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Gemini request timed out')), 30_000);
+        }),
+      ]);
+      recordProxyResult(candidate.proxyUrl, true, 0);
+      return response;
+    } catch (error) {
+      lastError = error;
+      recordProxyResult(candidate.proxyUrl, false, 0, error instanceof Error ? error.message : String(error));
+      const classified = classifyGeminiError(error);
+      if (classified.code !== 'NETWORK_ERROR' && classified.code !== 'TIMEOUT' && classified.code !== 'MODEL_UNAVAILABLE') {
+        throw error;
       }
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
   throw lastError || new Error('Gemini model unavailable');
+}
+
+async function diagnoseGemini() {
+  const started = Date.now();
+  if (!aiClient) {
+    return {
+      configured: false,
+      reachable: false,
+      activeModel: '',
+      availableModels: [],
+      errorCode: 'KEY_NOT_CONFIGURED',
+      error: 'GEMINI_API_KEY در Secrets سرور پیکربندی نشده است.',
+      latencyMs: null,
+      checkedAt: Date.now(),
+    };
+  }
+  let availableModels = [];
+  let activeModel = '';
+  try {
+    const discovery = await discoverGeminiModel();
+    ({ activeModel, availableModels } = discovery);
+    if (!activeModel) {
+      return {
+        configured: true,
+        reachable: true,
+        activeModel: '',
+        availableModels,
+        errorCode: 'MODEL_UNAVAILABLE',
+        error: 'هیچ مدل generateContent قابل استفاده برای کلید فعلی یافت نشد.',
+        latencyMs: Date.now() - started,
+        checkedAt: Date.now(),
+      };
+    }
+    const response = await aiClient.models.generateContent({
+      model: activeModel,
+      contents: 'Reply with OK only.',
+    });
+    if (!response.text || !response.text.trim()) {
+      throw new Error('Gemini returned an invalid response');
+    }
+    return {
+      configured: true,
+      reachable: true,
+      activeModel,
+      availableModels,
+      testSucceeded: true,
+      latencyMs: Date.now() - started,
+      checkedAt: Date.now(),
+      errorCode: '',
+      error: '',
+    };
+  } catch (error) {
+    const classified = classifyGeminiError(error);
+    return {
+      configured: true,
+      reachable: classified.code !== 'NETWORK_ERROR' && classified.code !== 'TIMEOUT',
+      activeModel,
+      availableModels,
+      testSucceeded: false,
+      latencyMs: Date.now() - started,
+      checkedAt: Date.now(),
+      errorCode: classified.code,
+      error: classified.message,
+    };
+  }
 }
 
 function proxyErrorMessage(error) {
@@ -332,26 +695,7 @@ function geminiProxyStatus() {
 }
 
 function geminiErrorMessage(error) {
-  const proxyMessage = proxyErrorMessage(error);
-  if (proxyMessage) return proxyMessage;
-  const status = Number(error?.status || error?.code || 0);
-  if (status === 403) {
-    return 'کلید Gemini مجاز به مدل یا API فعلی نیست. GEMINI_API_KEY و GEMINI_MODEL را در .env بررسی کنید.';
-  }
-  if (status === 429) return 'سقف درخواست Gemini پر شده است. کمی بعد تلاش کنید.';
-  if (error instanceof Error && error.message.includes('timed out')) {
-    return 'درخواست Gemini بیش از حد طول کشید.';
-  }
-  return 'خطا در ارتباط با Gemini.';
-}
-
-function sanitizeHttpUrl(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
+  return classifyGeminiError(error).message;
 }
 
 function decodeHtmlEntities(value) {
@@ -405,7 +749,7 @@ async function fetchResultPreview(url) {
         extractMeta(html, 'name', 'twitter:description') ||
         extractMeta(html, 'name', 'description');
       return {
-        imageUrl: resolvePreviewUrl(imageUrl, url),
+        imageUrl: await validateSearchImage(resolvePreviewUrl(imageUrl, url)),
         snippet: stripHtml(description).slice(0, 320),
       };
     } catch {
@@ -413,16 +757,9 @@ async function fetchResultPreview(url) {
   }
 }
 
-const pool = mysql.createPool({
-  host: DB_HOST,
-  port: DB_PORT,
-  user: DB_USER,
-  password: DB_PASSWORD,
-  database: DB_NAME,
-  waitForConnections: true,
-  connectionLimit: 10,
-  charset: 'utf8mb4',
-  allowPublicKeyRetrieval: true,
+const pool = createDatabasePool(databaseConfig);
+const pinnedDirectDispatcher = new Agent({
+  connect: { lookup: createPinnedLookup() },
 });
 
 const resourceTables = {
@@ -501,7 +838,14 @@ for (const table of Object.values(resourceTables)) {
   );
 }
 
-for (const statement of schemaStatements) await pool.query(statement);
+try {
+  await checkDatabaseConnection(pool);
+  for (const statement of schemaStatements) await pool.query(statement);
+} catch (error) {
+  console.error(formatDatabaseError(error, databaseConfig));
+  console.error('Database config:', databaseConfigSummary(databaseConfig));
+  throw error;
+}
 
 if (ADMIN_INITIAL_PASSWORD) {
   await pool.query(
@@ -664,10 +1008,13 @@ async function getAuthUser(uid) {
 const runtimeConfig = {
   aiEnabled: true,
   visionEnabled: true,
-  ddgEnabled: false,
+  ddgEnabled: true,
+  webSettingsInitialized: false,
   aiRateLimitPerMin: 20,
   systemPromptOverride: '',
   proxyAutoEnabled: true,
+  proxyMode: 'auto',
+  geminiModel: GEMINI_MODEL,
   proxyUrls: [],
 };
 
@@ -675,7 +1022,12 @@ const [[runtimeRow]] = await pool.query(
   'SELECT config_value FROM ym_runtime_config WHERE config_key = ?',
   ['platform'],
 );
-if (runtimeRow) Object.assign(runtimeConfig, parseJsonValue(runtimeRow.config_value));
+if (runtimeRow) {
+  const savedConfig = parseJsonValue(runtimeRow.config_value);
+  if (typeof savedConfig.ddgEnabled !== 'boolean') savedConfig.ddgEnabled = true;
+  savedConfig.webSettingsInitialized = true;
+  Object.assign(runtimeConfig, savedConfig);
+}
 syncProxyNodes();
 
 function signAdminToken(username) {
@@ -957,10 +1309,35 @@ const app = express();
 app.set('trust proxy', true);
 app.use(express.json({ limit: '12mb' }));
 
+for (const method of ['get', 'post', 'put', 'patch', 'delete']) {
+  const registerRoute = app[method].bind(app);
+  app[method] = (route, ...handlers) => registerRoute(
+    route,
+    ...handlers.map((handler) => (req, res, next) => {
+      try {
+        Promise.resolve(handler(req, res, next)).catch(next);
+      } catch (error) {
+        next(error);
+      }
+    }),
+  );
+}
+
 app.get('/api/health', async (_req, res) => {
-  await pool.query('SELECT 1');
+  try {
+    await pool.query('SELECT 1');
+  } catch (error) {
+    res.status(503).json({
+      ok: false,
+      database: 'unavailable',
+      error: formatDatabaseError(error, databaseConfig),
+      serverTime: Date.now(),
+    });
+    return;
+  }
   res.json({
     ok: true,
+    database: 'ok',
     serverTime: Date.now(),
     services: {
       mysqlConfigured: true,
@@ -1250,7 +1627,64 @@ app.get('/api/admin/ai-config', requireAdmin, (_req, res) => {
     config: publicRuntimeConfig(),
     yadakimoonAIConfigured: Boolean(aiClient),
     proxyStatus: proxyStatus(),
-    securityLogs: [],
+    securityLogs: runtimeEvents,
+  });
+});
+
+app.get('/api/admin/system-status', requireAdmin, async (_req, res) => {
+  let database = 'error';
+  try {
+    await pool.query('SELECT 1');
+    database = 'ok';
+  } catch (error) {
+    recordRuntimeEvent('database-health-check-failed', error instanceof Error ? error.message : String(error));
+  }
+  res.json({
+    database,
+    aiConfigured: Boolean(aiClient),
+    webEnabled: runtimeConfig.ddgEnabled,
+    searchApiConfigured: searchProviders.length > 0,
+    searchProviders: providerStatus(),
+    proxy: proxyStatus(),
+    events: runtimeEvents,
+    checkedAt: Date.now(),
+  });
+});
+
+app.get('/api/admin/service-diagnostics', requireAdmin, async (_req, res) => {
+  const checkedAt = Date.now();
+  let database = {
+    ok: false,
+    latencyMs: null,
+    errorCode: 'DATABASE_ERROR',
+    error: 'اتصال MySQL بررسی نشد.',
+  };
+  const dbStarted = Date.now();
+  try {
+    const result = await checkDatabaseConnection(pool);
+    database = {
+      ok: true,
+      latencyMs: Date.now() - dbStarted,
+      version: result.version,
+      errorCode: '',
+      error: '',
+    };
+  } catch (error) {
+    database.error = formatDatabaseError(error, databaseConfig);
+  }
+  const [gemini, web] = await Promise.all([diagnoseGemini(), diagnoseWebSearch()]);
+  res.json({
+    checkedAt,
+    backend: {
+      ok: true,
+      apiReachable: true,
+      checkedAt,
+    },
+    database,
+    gemini,
+    web,
+    providers: providerStatus(),
+    proxy: proxyStatus(),
   });
 });
 
@@ -1259,6 +1693,16 @@ app.post('/api/admin/ai-config', requireAdmin, async (req, res) => {
   if (typeof body.aiEnabled === 'boolean') runtimeConfig.aiEnabled = body.aiEnabled;
   if (typeof body.visionEnabled === 'boolean') runtimeConfig.visionEnabled = body.visionEnabled;
   if (typeof body.webEnabled === 'boolean') runtimeConfig.ddgEnabled = body.webEnabled;
+  if (typeof body.webEnabled === 'boolean') runtimeConfig.webSettingsInitialized = true;
+  if (typeof body.geminiModel === 'string') {
+    const requestedModel = body.geminiModel.trim().replace(/^models\//, '').slice(0, 80);
+    if (aiClient) {
+      const discovery = await discoverGeminiModel(requestedModel);
+      if (discovery.activeModel) runtimeConfig.geminiModel = discovery.activeModel;
+    } else {
+      runtimeConfig.geminiModel = requestedModel;
+    }
+  }
   if (typeof body.aiRateLimitPerMin === 'number') {
     runtimeConfig.aiRateLimitPerMin = Math.min(120, Math.max(1, Math.round(body.aiRateLimitPerMin)));
   }
@@ -1267,6 +1711,9 @@ app.post('/api/admin/ai-config', requireAdmin, async (req, res) => {
   }
   if (typeof body.proxyAutoEnabled === 'boolean') {
     runtimeConfig.proxyAutoEnabled = body.proxyAutoEnabled;
+  }
+  if (body.proxyMode === 'auto' || body.proxyMode === 'direct') {
+    runtimeConfig.proxyMode = body.proxyMode;
   }
   if (Array.isArray(body.proxyUrls)) {
     runtimeConfig.proxyUrls = body.proxyUrls
@@ -1284,6 +1731,10 @@ app.post('/api/admin/ai-config', requireAdmin, async (req, res) => {
 });
 
 app.get('/api/admin/proxy-status', requireAdmin, (_req, res) => {
+  res.json(proxyStatus());
+});
+
+app.get('/api/proxy/status', requireSession, (_req, res) => {
   res.json(proxyStatus());
 });
 
@@ -1534,82 +1985,79 @@ app.post('/api/ai/structure-request', requireSession, async (req, res) => {
 
 app.get('/api/search/web', requireSession, async (req, res) => {
   const query = String(req.query.q || '').trim().slice(0, 180);
+  const kind = String(req.query.kind || 'all');
+  const date = String(req.query.date || 'any');
+  const page = Math.min(20, Math.max(0, Number.parseInt(String(req.query.page || '0'), 10) || 0));
   if (!query) {
     res.status(400).json({ error: 'عبارت جست‌وجو الزامی است.' });
     return;
   }
-  const directSearchUrl = `/search?q=${encodeURIComponent(query)}`;
+  const searchTerms = buildWebSearchTerms(query, kind, date);
+  const directSearchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(searchTerms)}&s=${page * 8}`;
   if (!runtimeConfig.ddgEnabled) {
     res.status(503).json({ error: 'جست‌وجوی وب در تنظیمات سرور غیرفعال است.', directSearchUrl });
     return;
   }
   try {
-    const response = await fetchWithProxyRotation(
-      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
-      {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; Yadakimoon/1.0)',
-          Accept: 'text/html',
-        },
+    const providers = [{
+      name: 'duckduckgo',
+      search: async () => {
+        const response = await fetchWithProxyRotation(
+          `https://html.duckduckgo.com/html/?q=${encodeURIComponent(searchTerms)}&s=${page * 8}`,
+          {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (compatible; Yadakimoon/1.0)',
+              Accept: 'text/html',
+            },
+          },
+          10_000,
+        );
+        if (!response.ok || response.status === 202) {
+          throw new Error(`DuckDuckGo returned HTTP ${response.status}`);
+        }
+        const html = await response.text();
+        const parsed = parseDuckDuckGoSearchHtml(html);
+        const safeResults = [];
+        for (const result of parsed) {
+          if (await isSafeExternalUrl(result.url)) safeResults.push(result);
+        }
+        if (!safeResults.length) throw new Error('DuckDuckGo returned no valid results');
+        return safeResults;
       },
-      10_000,
-    );
-    if (!response.ok || response.status === 202) {
-      const fallbackMessage =
-        response.status === 202
-          ? 'جست‌وجوی DuckDuckGo در حال پردازش است؛ از لینک مستقیم استفاده کنید.'
-          : 'جست‌وجوی وب در حال حاضر محدود شده است؛ از لینک مستقیم استفاده کنید.';
-      res.status(200).json({
-        results: [],
+    }, {
+      name: 'bing',
+      search: async () => {
+        const results = await fetchBingFallback(searchTerms, page);
+        const safeResults = [];
+        for (const result of results) {
+          if (await isSafeExternalUrl(result.url)) safeResults.push(result);
+        }
+        if (!safeResults.length) throw new Error('Bing returned no valid results');
+        return safeResults;
+      },
+    }, ...searchProviders.map((provider) => ({
+      name: `additional-${provider.id}`,
+      search: async () => {
+        const results = await fetchConfiguredSearchProvider(provider, searchTerms, page);
+        if (!results.length) throw new Error('Configured search provider returned no valid results');
+        return results;
+      },
+    }))];
+    const outcome = await searchWithFallback(providers);
+    for (const failure of outcome.errors) {
+      recordRuntimeEvent(`${failure.provider}-search-failed`, classifySearchError(failure.error).message);
+    }
+    if (!outcome.results.length && outcome.errors.length) {
+      const lastFailure = outcome.errors.at(-1).error;
+      const classified = classifySearchError(lastFailure);
+      res.status(classified.status).json({
+        error: classified.message,
+        code: classified.code,
         directSearchUrl,
-        disclaimer: fallbackMessage,
       });
       return;
     }
-    const html = await response.text();
-    if (!html || html.length < 300) {
-      res.status(200).json({
-        results: [],
-        directSearchUrl,
-        disclaimer: 'پاسخ DuckDuckGo قابل پردازش نبود؛ از لینک مستقیم استفاده کنید.',
-      });
-      return;
-    }
-    if (!response.ok) {
-      res.status(502).json({
-        error: 'جست‌وجوی وب در حال حاضر در دسترس نیست.',
-        directSearchUrl,
-      });
-      return;
-    }
-    const results = [];
-    const linkPattern = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-    for (const match of html.matchAll(linkPattern)) {
-      let rawUrl = match[1].replaceAll('&amp;', '&');
-      try {
-        const parsed = new URL(rawUrl, 'https://duckduckgo.com');
-        const uddg = parsed.searchParams.get('uddg');
-        rawUrl = uddg || parsed.toString();
-      } catch {
-        continue;
-      }
-      const safeUrl = sanitizeHttpUrl(rawUrl);
-      if (!safeUrl) continue;
-      const title = stripHtml(match[2]);
-      const resultEnd = html.indexOf('<a', match.index + match[0].length);
-      const block = html.slice(match.index, resultEnd > -1 ? resultEnd : html.length);
-      const snippetMatch = block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|td|div)>/i);
-      const snippet = snippetMatch ? stripHtml(snippetMatch[1]).slice(0, 320) : '';
-      if (title) {
-        results.push({
-          title,
-          url: safeUrl,
-          sourceHost: new URL(safeUrl).host,
-          snippet,
-        });
-      }
-      if (results.length >= 8) break;
-    }
+    const results = deduplicateSearchResults(outcome.results);
     const previewResults = await Promise.all(
       results.map(async (result) => {
         const preview = await fetchResultPreview(result.url);
@@ -1623,22 +2071,62 @@ app.get('/api/search/web', requireSession, async (req, res) => {
     res.json({
       results: previewResults,
       directSearchUrl,
-      disclaimer: 'نتایج جست‌وجوی عمومی دریافت شده‌اند و برای تصمیم فنی باید با منابع رسمی تطبیق داده شوند.',
+      hasMore: results.length >= 8,
+      source: outcome.source,
+      disclaimer: `نتایج جست‌وجوی عمومی از ${outcome.source || 'موتور جست‌وجو'} دریافت شده‌اند و برای تصمیم فنی باید با منابع رسمی تطبیق داده شوند.`,
     });
   } catch (error) {
-    console.error('DuckDuckGo search failed:', error instanceof Error ? error.message : error);
-    res.status(502).json({
-      error: 'جست‌وجوی وب در حال حاضر در دسترس نیست.',
+    recordRuntimeEvent('web-search-failed', classifySearchError(error).message);
+    const classified = classifySearchError(error);
+    res.status(classified.status).json({
+      error: classified.message,
+      code: classified.code,
       directSearchUrl,
     });
   }
 });
 
+app.use(express.static(DIST_DIR, {
+  index: false,
+  maxAge: '1h',
+}));
+
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api/')) {
+    next();
+    return;
+  }
+  res.sendFile(path.join(DIST_DIR, 'index.html'), (error) => {
+    if (error) next(error);
+  });
+});
+
 app.use((error, _req, res, _next) => {
-  console.error(error);
+  const code = error?.code ? ` code=${String(error.code).slice(0, 40)}` : '';
+  console.error(`Unhandled request error${code}`);
   res.status(500).json({ error: 'خطای داخلی سرور.' });
 });
 
-app.listen(PORT, '127.0.0.1', () => {
-  console.log(`Yadakimoon API listening on 127.0.0.1:${PORT}`);
+const server = app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Yadakimoon API and frontend listening on 0.0.0.0:${PORT}`);
 });
+
+let shutdownStarted = false;
+async function shutdown(signal) {
+  if (shutdownStarted) return;
+  shutdownStarted = true;
+  console.log(`Received ${signal}; shutting down HTTP server and MySQL pool.`);
+  const forceClose = setTimeout(() => server.closeAllConnections?.(), 10_000);
+  forceClose.unref();
+  server.close(() => {
+    clearTimeout(forceClose);
+    pool.end().catch((error) => {
+      const code = error?.code ? ` code=${String(error.code).slice(0, 40)}` : '';
+      console.error(`MySQL pool shutdown failed${code}`);
+    });
+  });
+  server.closeIdleConnections?.();
+}
+
+process.once('SIGINT', () => void shutdown('SIGINT'));
+process.once('SIGTERM', () => void shutdown('SIGTERM'));

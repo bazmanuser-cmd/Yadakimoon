@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -11,6 +11,7 @@ import {
   User,
 } from 'lucide-react';
 import type { UserProfile } from '../types/domain';
+import { getAuthHeaders } from '../lib/localAuth';
 
 interface AccountWorkspaceProps {
   mode: 'profile' | 'settings';
@@ -30,7 +31,6 @@ interface AccountSettings {
   notifications: boolean;
   weeklyDigest: boolean;
   aiSuggestions: boolean;
-  autoProxy: boolean;
   model: 'fast' | 'balanced' | 'deep';
 }
 
@@ -39,7 +39,6 @@ const DEFAULT_SETTINGS: AccountSettings = {
   notifications: true,
   weeklyDigest: false,
   aiSuggestions: true,
-  autoProxy: true,
   model: 'balanced',
 };
 
@@ -54,6 +53,12 @@ export const AccountWorkspace: React.FC<AccountWorkspaceProps> = ({
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [city, setCity] = useState(profile.city || '');
   const [message, setMessage] = useState('');
+  const [proxyStatus, setProxyStatus] = useState<{
+    autoEnabled: boolean;
+    mode: 'auto' | 'direct';
+    direct: { healthy: boolean | null; latencyMs: number | null };
+    nodes: Array<{ id: string; healthy: boolean | null; latencyMs: number | null }>;
+  } | null>(null);
   const [settings, setSettings] = useState<AccountSettings>(() => {
     try {
       return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('ydk_account_settings') || '{}') };
@@ -61,6 +66,25 @@ export const AccountWorkspace: React.FC<AccountWorkspaceProps> = ({
       return DEFAULT_SETTINGS;
     }
   });
+
+  useEffect(() => {
+    let active = true;
+    const loadProxyStatus = async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/proxy/status', { headers });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (active) setProxyStatus(data);
+      } catch {
+        if (active) setProxyStatus(null);
+      }
+    };
+    void loadProxyStatus();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const activityStats = useMemo(
     () => [
@@ -273,18 +297,28 @@ export const AccountWorkspace: React.FC<AccountWorkspaceProps> = ({
 
         <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
           <h2 className="text-base font-bold flex items-center gap-2"><KeyRound className="w-4 h-4 text-amber-500" />پروکسی و اتصال خودکار</h2>
-          <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 text-xs">
-            <span>چرخش خودکار در خطا و محدودیت</span>
-            <input type="checkbox" checked={settings.autoProxy} onChange={(e) => saveSettings({ autoProxy: e.target.checked })} />
-          </label>
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-              <p className="font-bold">اتصال پایدار</p>
-              <p className="mt-1">پروکسی‌های سالم رتبه‌بندی می‌شوند.</p>
+              <p className="font-bold">
+                {proxyStatus
+                  ? proxyStatus.mode === 'direct'
+                    ? 'حالت اتصال مستقیم'
+                    : 'انتخاب خودکار مسیر سالم'
+                  : 'در حال بررسی اتصال'}
+              </p>
+              <p className="mt-1">
+                {proxyStatus
+                  ? proxyStatus.direct.latencyMs
+                    ? `تأخیر اتصال مستقیم ${proxyStatus.direct.latencyMs} ms`
+                    : 'وضعیت تأخیر هنوز آزمون نشده است.'
+                  : 'وضعیت سرور دریافت می‌شود.'}
+              </p>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70">
-              <p className="font-bold">حریم اطلاعات</p>
-              <p className="mt-1">رمزها در رابط کاربری نمایش داده نمی‌شوند.</p>
+              <p className="font-bold">مسیرهای مجاز</p>
+              <p className="mt-1">
+                {proxyStatus ? `${proxyStatus.nodes.length.toLocaleString('fa-IR')} مسیر مدیریت‌شده ثبت شده` : 'در انتظار وضعیت سرور'}
+              </p>
             </div>
           </div>
         </section>

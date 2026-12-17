@@ -10,6 +10,7 @@ import { logOut, onAuthStateChanged, type LocalUser } from './lib/localAuth';
 import { AIAssistantPanel } from './modules/ai-assistant/AIAssistantPanel';
 import { computeListingExpiry, isListingExpired } from './modules/listings/expiry';
 import { ROLE_CONFIGS } from './modules/navigation/roleMenus';
+import { getDashboardTab, parsePathToRoute } from './modules/navigation/routes';
 import { AdminConsolePage } from './pages/admin/AdminConsolePage';
 import { CorporateCustomerDashboard } from './pages/corporate-customer/CorporateCustomerDashboard';
 import { LargeSellerDashboard } from './pages/large-seller/LargeSellerDashboard';
@@ -75,29 +76,6 @@ import type {
   Warehouse,
 } from './types/domain';
 
-function parsePathToRoute(pathname: string): string {
-  const clean = pathname.replace(/^\/+|\/+$/g, '');
-  if (!clean) return 'home';
-  if (clean === 'admin') return 'admin';
-  const allowed = [
-    'home',
-    'search',
-    'parts',
-    'listings',
-    'sellers',
-    'ai',
-    'auth',
-    'dashboard',
-    'about',
-    'guide',
-    'faq',
-    'terms',
-    'privacy',
-    'contact',
-  ];
-  return allowed.includes(clean) ? clean : 'home';
-}
-
 export default function App() {
   const { shell, setShellOverride } = useDeviceShell();
   const isMobile = shell === 'android';
@@ -125,10 +103,18 @@ export default function App() {
   });
 
   useEffect(() => {
-    const onPopState = () => setRoute(parsePathToRoute(window.location.pathname));
+    const onPopState = () => {
+      setRoute(parsePathToRoute(window.location.pathname));
+      setActiveRoleTab(getDashboardTab(window.location.search));
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    if (route !== 'dashboard') return;
+    setActiveRoleTab(getDashboardTab(window.location.search));
+  }, [route]);
 
   const navigate = useCallback((nextRoute: string) => {
     setRoute(nextRoute);
@@ -147,6 +133,15 @@ export default function App() {
   const [yadakimoonAuthUser, setYadakimoonAuthUser] = useState<LocalUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [activeRoleTab, setActiveRoleTab] = useState('overview');
+
+  const selectRoleTab = useCallback((tabId: string) => {
+    setActiveRoleTab(tabId);
+    if (window.location.pathname === '/dashboard') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', tabId);
+      window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+    }
+  }, []);
 
   // YadakimoonMedia Media & Promotional Ads State
   const [mediaConfigured, setYadakimoonMediaConfigured] = useState(false);
@@ -959,7 +954,7 @@ export default function App() {
           activeRole={activeRole}
           roleMenus={roleConfig.menus}
           activeRoleTab={activeRoleTab}
-          onSelectRoleTab={setActiveRoleTab}
+          onSelectRoleTab={selectRoleTab}
           unreadNotifications={unreadNotifs}
           darkMode={darkMode}
           onToggleDark={() => setDarkMode((d) => !d)}
@@ -978,7 +973,7 @@ export default function App() {
           roleTitleFa={roleConfig.titleFa}
           roleMenus={roleConfig.menus}
           activeRoleTab={activeRoleTab}
-          onSelectRoleTab={setActiveRoleTab}
+          onSelectRoleTab={selectRoleTab}
           globalSearchQuery={searchQuery}
           onGlobalSearchChange={setSearchQuery}
           onGlobalSearchSubmit={() => {

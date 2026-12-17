@@ -61,7 +61,7 @@ interface AdminConsolePageProps {
   onReturnPublic: () => void;
 }
 
-type AdminTab = 'kpis' | 'users' | 'catalog' | 'listings' | 'requests' | 'reports' | 'ai_web' | 'audit';
+type AdminTab = 'kpis' | 'system' | 'users' | 'catalog' | 'listings' | 'requests' | 'reports' | 'ai_web' | 'audit';
 
 export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
   yadakimoonAuthUser,
@@ -109,15 +109,55 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
   const [visionEnabled, setVisionEnabled] = useState(true);
   const [webEnabled, setWebEnabled] = useState(true);
   const [proxyAutoEnabled, setProxyAutoEnabled] = useState(true);
+  const [proxyMode, setProxyMode] = useState<'auto' | 'direct'>('auto');
   const [aiRateLimitPerMin, setAiRateLimitPerMin] = useState(20);
   const [systemPromptOverride, setSystemPromptOverride] = useState('');
+  const [geminiModel, setGeminiModel] = useState('');
+  const [availableGeminiModels, setAvailableGeminiModels] = useState<string[]>([]);
   const [yadakimoonAIConfigured, setYadakimoonAIConfigured] = useState(false);
   const [serverLogs, setServerLogs] = useState<Array<{ id: string; event: string; detail: string; createdAt: number }>>([]);
+  const [systemStatus, setSystemStatus] = useState<{
+    database: 'ok' | 'error';
+    aiConfigured: boolean;
+    webEnabled: boolean;
+    searchApiConfigured: boolean;
+    searchProviders: Array<{ id: string; host: string; priority: number; attempts: number; successes: number; failures: number; latencyMs: number | null; lastError: string }>;
+    checkedAt: number;
+  } | null>(null);
   const [configSavedMsg, setConfigSavedMsg] = useState('');
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [diagnosticsMsg, setDiagnosticsMsg] = useState('');
+  const [serviceDiagnostics, setServiceDiagnostics] = useState<{
+    checkedAt: number;
+    backend: { ok: boolean; apiReachable: boolean };
+    database: { ok: boolean; latencyMs: number | null; version?: string; error: string };
+    gemini: {
+      configured: boolean;
+      reachable: boolean;
+      activeModel: string;
+      availableModels: string[];
+      testSucceeded?: boolean;
+      latencyMs: number | null;
+      errorCode: string;
+      error: string;
+    };
+    web: { enabled: boolean; reachable: boolean; latencyMs: number | null; errorCode: string; error: string };
+    providers: Array<{ id: string; host: string; priority: number; attempts: number; successes: number; failures: number; latencyMs: number | null; lastError: string }>;
+    proxy: { autoEnabled: boolean; mode: 'auto' | 'direct'; nodes: Array<{ id: string; host: string; healthy: boolean | null; latencyMs: number | null }> };
+  } | null>(null);
   const [proxyTestMsg, setProxyTestMsg] = useState('');
   const [proxyTesting, setProxyTesting] = useState(false);
   const [proxyStatus, setProxyStatus] = useState<{
     autoEnabled: boolean;
+    mode: 'auto' | 'direct';
+    direct: {
+      healthy: boolean | null;
+      latencyMs: number | null;
+      failures: number;
+      successes: number;
+      lastChecked: number | null;
+      lastError: string;
+    };
     nodes: Array<{
       id: string;
       host: string;
@@ -129,7 +169,12 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
       lastChecked: number | null;
       lastError: string;
     }>;
-  }>({ autoEnabled: true, nodes: [] });
+  }>({
+    autoEnabled: true,
+    mode: 'auto',
+    direct: { healthy: null, latencyMs: null, failures: 0, successes: 0, lastChecked: null, lastError: '' },
+    nodes: [],
+  });
 
   // Create Part / Category forms
   const [newPartName, setNewPartName] = useState('');
@@ -158,9 +203,10 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
 
   const loadServerAiConfig = async (token: string) => {
     try {
-      const res = await fetch('/api/admin/ai-config', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const [res, statusRes] = await Promise.all([
+        fetch('/api/admin/ai-config', { headers: { Authorization: `Bearer ${token}` } }),
+        fetch('/api/admin/system-status', { headers: { Authorization: `Bearer ${token}` } }),
+      ]);
       if (!res.ok) return;
       const data = await res.json();
       if (data.config) {
@@ -168,12 +214,32 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
         setVisionEnabled(Boolean(data.config.visionEnabled));
         setWebEnabled(Boolean(data.config.webEnabled));
         setProxyAutoEnabled(data.config.proxyAutoEnabled !== false);
+        setProxyMode(data.config.proxyMode === 'direct' ? 'direct' : 'auto');
         setAiRateLimitPerMin(Number(data.config.aiRateLimitPerMin || 20));
         setSystemPromptOverride(String(data.config.systemPromptOverride || ''));
+        setGeminiModel(String(data.config.geminiModel || ''));
       }
       setYadakimoonAIConfigured(Boolean(data.yadakimoonAIConfigured));
-      setProxyStatus(data.proxyStatus || { autoEnabled: true, nodes: [] });
+      setProxyStatus(data.proxyStatus || {
+        autoEnabled: true,
+        mode: 'auto',
+        direct: { healthy: null, latencyMs: null, failures: 0, successes: 0, lastChecked: null, lastError: '' },
+        nodes: [],
+      });
       setServerLogs(data.securityLogs || []);
+      if (statusRes.ok) {
+        const statusData = await statusRes.json();
+        setSystemStatus({
+          database: statusData.database === 'ok' ? 'ok' : 'error',
+          aiConfigured: Boolean(statusData.aiConfigured),
+          webEnabled: Boolean(statusData.webEnabled),
+          searchApiConfigured: Boolean(statusData.searchApiConfigured),
+          searchProviders: statusData.searchProviders || [],
+          checkedAt: Number(statusData.checkedAt || Date.now()),
+        });
+        setProxyStatus(statusData.proxy || proxyStatus);
+        setServerLogs(statusData.events || data.securityLogs || []);
+      }
     } catch {
       // ignore transient error
     }
@@ -271,8 +337,10 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
         visionEnabled,
         webEnabled,
         proxyAutoEnabled,
+        proxyMode,
         aiRateLimitPerMin,
         systemPromptOverride,
+        geminiModel,
       }),
     });
     if (res.ok) {
@@ -302,6 +370,29 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
       setProxyTestMsg(error instanceof Error ? error.message : 'تست سلامت نودها ناموفق بود.');
     } finally {
       setProxyTesting(false);
+    }
+  };
+
+  const handleRunServiceDiagnostics = async () => {
+    if (!adminToken) return;
+    setDiagnosticsLoading(true);
+    setDiagnosticsMsg('');
+    try {
+      const res = await fetch('/api/admin/service-diagnostics', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'بررسی سرویس‌ها ناموفق بود.');
+      setServiceDiagnostics(data);
+      setAvailableGeminiModels(
+        (data.gemini?.availableModels || []).map((model: string) => model.replace(/^models\//, '')),
+      );
+      if (data.gemini?.activeModel) setGeminiModel(data.gemini.activeModel);
+      setDiagnosticsMsg('بررسی واقعی سرویس‌ها انجام شد.');
+    } catch (error) {
+      setDiagnosticsMsg(error instanceof Error ? error.message : 'بررسی سرویس‌ها ناموفق بود.');
+    } finally {
+      setDiagnosticsLoading(false);
     }
   };
 
@@ -408,6 +499,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
             {(
               [
                 ['kpis', 'داشبورد کلان سامانه', Activity],
+                ['system', 'وضعیت سرویس‌ها و شبکه', Activity],
                 ['users', 'مدیریت کاربران و تایید کسب‌وکار', Users],
                 ['catalog', 'بانک قطعات و دسته‌بندی‌ها', Database],
                 ['listings', 'نظارت آگهی‌های ۲۴ ساعته', Tag],
@@ -499,6 +591,112 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                   <p className="text-2xl font-extrabold text-white mt-1 tabular-nums">{Number(val).toLocaleString('fa-IR')}</p>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'system' && (
+          <div className="space-y-5">
+            <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5">
+              <h1 className="text-lg font-bold">وضعیت سرویس‌ها و سلامت شبکه</h1>
+              <p className="text-xs text-slate-400 mt-1">
+                وضعیت زیر مستقیماً از MySQL، تنظیمات سرور و مسیرهای اتصال خوانده می‌شود.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+              {[
+                ['پایگاه داده', systemStatus?.database === 'ok' ? 'متصل و پاسخگو' : 'عدم پاسخ یا خطا', systemStatus?.database === 'ok'],
+                ['دستیار هوشمند', serviceDiagnostics?.gemini.configured ? (serviceDiagnostics.gemini.testSucceeded ? 'پاسخ واقعی موفق' : serviceDiagnostics.gemini.error) : 'کلید سرور تنظیم نشده', serviceDiagnostics?.gemini.testSucceeded || false],
+                ['جست‌وجوی وب', serviceDiagnostics?.web.reachable ? 'DuckDuckGo پاسخگو' : serviceDiagnostics?.web.error || 'هنوز بررسی نشده', serviceDiagnostics?.web.reachable || false],
+                ['ارائه‌دهنده جست‌وجوی جایگزین', systemStatus?.searchApiConfigured ? 'آدرس API پیکربندی‌شده' : 'پیکربندی نشده؛ DuckDuckGo استفاده می‌شود', systemStatus?.searchApiConfigured],
+                ['مسیرهای پروکسی', proxyStatus.nodes.length > 0 ? `${proxyStatus.nodes.length} مسیر ثبت‌شده` : 'هیچ مسیر مجاز ثبت نشده', proxyStatus.nodes.length > 0],
+              ].map(([label, value, healthy]) => (
+                <div key={String(label)} className="rounded-2xl bg-slate-900 border border-slate-800 p-4">
+                  <p className="text-xs text-slate-400">{label}</p>
+                  <p className={`text-sm font-bold mt-2 ${healthy ? 'text-emerald-400' : 'text-amber-300'}`}>{value}</p>
+                </div>
+              ))}
+            </div>
+            <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold">Service Diagnostics</h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  بررسی واقعی Backend، MySQL، Gemini، DuckDuckGo و ارائه‌دهندگان جست‌وجو.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleRunServiceDiagnostics()}
+                disabled={diagnosticsLoading}
+                className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold disabled:opacity-50"
+              >
+                {diagnosticsLoading ? 'در حال بررسی...' : 'بررسی مجدد سرویس‌ها'}
+              </button>
+            </div>
+            {diagnosticsMsg && <p className="text-xs text-amber-300">{diagnosticsMsg}</p>}
+            {serviceDiagnostics && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 text-xs space-y-2">
+                  <h3 className="text-sm font-bold">Gemini API</h3>
+                  <p className={serviceDiagnostics.gemini.testSucceeded ? 'text-emerald-400' : 'text-rose-300'}>
+                    {serviceDiagnostics.gemini.testSucceeded ? 'پاسخ واقعی دریافت شد' : serviceDiagnostics.gemini.error}
+                  </p>
+                  <p className="text-slate-400">
+                    مدل فعال: <span className="font-tech">{serviceDiagnostics.gemini.activeModel || 'انتخاب نشده'}</span>
+                  </p>
+                  <p className="text-slate-400">
+                    تأخیر: {serviceDiagnostics.gemini.latencyMs ? `${serviceDiagnostics.gemini.latencyMs} ms` : 'نامشخص'} ·
+                    {' '}کد خطا: {serviceDiagnostics.gemini.errorCode || 'none'}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 text-xs space-y-2">
+                  <h3 className="text-sm font-bold">Web Search / DuckDuckGo</h3>
+                  <p className={serviceDiagnostics.web.reachable ? 'text-emerald-400' : 'text-rose-300'}>
+                    {serviceDiagnostics.web.reachable ? 'اتصال واقعی موفق بود' : serviceDiagnostics.web.error}
+                  </p>
+                  <p className="text-slate-400">
+                    تأخیر: {serviceDiagnostics.web.latencyMs ? `${serviceDiagnostics.web.latencyMs} ms` : 'نامشخص'} ·
+                    {' '}کد خطا: {serviceDiagnostics.web.errorCode || 'none'}
+                  </p>
+                  <p className="text-slate-400">
+                    ارائه‌دهندگان جایگزین: {serviceDiagnostics.providers.length.toLocaleString('fa-IR')}
+                  </p>
+                </div>
+              </div>
+            )}
+            {systemStatus?.searchProviders && systemStatus.searchProviders.length > 0 && (
+              <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-3">
+                <h2 className="text-sm font-bold">عملکرد ارائه‌دهندگان جست‌وجو</h2>
+                {systemStatus.searchProviders.map((provider) => (
+                  <div key={provider.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-tech">{provider.host}</span>
+                      <span className="text-slate-400">اولویت {provider.priority + 1}</span>
+                    </div>
+                    <p className="text-slate-400 mt-1">
+                      تلاش {provider.attempts} · موفق {provider.successes} · شکست {provider.failures} ·
+                      تأخیر {provider.latencyMs ? `${provider.latencyMs} ms` : 'نامشخص'}
+                    </p>
+                    {provider.lastError && <p className="text-rose-300 mt-1">{provider.lastError}</p>}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-3">
+              <h2 className="text-sm font-bold">آخرین گزارش‌های خطا و عملکرد</h2>
+              {serverLogs.length === 0 ? (
+                <p className="text-xs text-slate-400">گزارش خطای جدیدی ثبت نشده است.</p>
+              ) : (
+                serverLogs.slice(0, 12).map((log) => (
+                  <div key={log.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-semibold text-amber-300">{log.event}</span>
+                      <span className="text-slate-500">{new Date(log.createdAt).toLocaleString('fa-IR')}</span>
+                    </div>
+                    <p className="text-slate-400 mt-1 break-words">{log.detail || 'جزئیات ثبت نشده.'}</p>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         )}
@@ -798,6 +996,31 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
               <input type="checkbox" checked={visionEnabled} onChange={(e) => setVisionEnabled(e.target.checked)} />
               <span>فعال بودن تحلیل تصویر قطعات</span>
             </label>
+            <label className="block text-xs text-slate-300 space-y-1">
+              <span>مدل فعال Gemini</span>
+              {availableGeminiModels.length > 0 ? (
+                <select
+                  value={geminiModel}
+                  onChange={(e) => setGeminiModel(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-slate-700"
+                >
+                  {availableGeminiModels.map((model) => (
+                    <option key={model} value={model}>{model}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={geminiModel}
+                  onChange={(e) => setGeminiModel(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-slate-700 font-tech"
+                  placeholder="پس از بررسی سرویس، مدل قابل دسترس نمایش داده می‌شود"
+                />
+              )}
+              <span className="text-[11px] text-slate-400">
+                مدل فقط از لیست واقعی API کلید فعلی انتخاب می‌شود؛ نام حدسی ذخیره نمی‌شود.
+              </span>
+            </label>
             <label className="flex items-center gap-2 text-xs cursor-pointer">
               <input type="checkbox" checked={webEnabled} onChange={(e) => setWebEnabled(e.target.checked)} />
               <span>فعال بودن لایه جست‌وجوی وب بومی</span>
@@ -827,7 +1050,30 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                 />
                 <span>فعال بودن سوئیچ خودکار در خطا، 403، 429 و تایم‌اوت</span>
               </label>
+              <label className="block text-xs text-slate-300 space-y-1">
+                <span>حالت اتصال مدیریت‌شده</span>
+                <select
+                  value={proxyMode}
+                  onChange={(e) => setProxyMode(e.target.value as 'auto' | 'direct')}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-slate-700"
+                >
+                  <option value="auto">انتخاب خودکار مسیر سالم و سریع</option>
+                  <option value="direct">اتصال مستقیم بدون پروکسی</option>
+                </select>
+              </label>
               {proxyTestMsg && <p className="text-xs text-amber-300">{proxyTestMsg}</p>}
+              <div className="p-3 rounded-xl bg-slate-900 border border-slate-700 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span>اتصال مستقیم</span>
+                  <span className={proxyStatus.direct.healthy ? 'text-emerald-400' : proxyStatus.direct.healthy === false ? 'text-rose-400' : 'text-slate-400'}>
+                    {proxyStatus.direct.healthy ? 'سالم' : proxyStatus.direct.healthy === false ? 'ناموفق' : 'آزمون‌نشده'}
+                  </span>
+                </div>
+                <p className="text-slate-400 mt-1">
+                  تأخیر {proxyStatus.direct.latencyMs ? `${proxyStatus.direct.latencyMs} ms` : 'نامشخص'} ·
+                  {' '}موفق {proxyStatus.direct.successes} · شکست {proxyStatus.direct.failures}
+                </p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {proxyStatus.nodes.length === 0 ? (
                   <p className="text-xs text-slate-400 sm:col-span-2">

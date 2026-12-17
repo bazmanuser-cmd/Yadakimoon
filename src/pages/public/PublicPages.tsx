@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ArrowRight, Clock, Flag, Heart, MessageSquare, ShieldCheck, Star, Store } from 'lucide-react';
 import { PartImage } from '../../components/PartImage';
 import { formatRemainingTimeFa } from '../../modules/listings/expiry';
@@ -467,17 +467,78 @@ export const StaticInfoPage: React.FC<{ page: string }> = ({ page }) => {
   };
 
   const current = copy[page] || copy.about;
+  const [query, setQuery] = useState('');
+  const [openFaq, setOpenFaq] = useState(0);
+  const filteredBody = useMemo(
+    () => current.body.filter((item) => item.toLocaleLowerCase('fa').includes(query.trim().toLocaleLowerCase('fa'))),
+    [current.body, query],
+  );
 
   return (
-    <div className="max-w-5xl mx-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 lg:p-10 space-y-6">
-      <h1 className="text-xl font-bold text-slate-900 dark:text-white">{current.title}</h1>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-        {current.body.map((p, i) => (
-          <p key={i} className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-700">
-            {p}
-          </p>
-        ))}
+    <div className="max-w-6xl mx-auto space-y-5">
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 lg:p-8">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-xs text-amber-600 dark:text-amber-400 font-semibold">مرکز اطلاعات و راهنما</p>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white mt-1">{current.title}</h1>
+          </div>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+          >
+            چاپ صفحه
+          </button>
+        </div>
+        <div className="mt-5 flex flex-col sm:flex-row gap-2">
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="جست‌وجو در این صفحه..."
+            className="flex-1 h-11 px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+          />
+          {query && (
+            <button type="button" onClick={() => setQuery('')} className="h-11 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+              پاک‌سازی جست‌وجو
+            </button>
+          )}
+        </div>
       </div>
+
+      {page === 'faq' ? (
+        <div className="space-y-3">
+          {filteredBody.map((item, index) => (
+            <section key={item} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenFaq(openFaq === index ? -1 : index)}
+                className="w-full p-5 text-right flex items-center justify-between gap-3"
+              >
+                <span className="text-sm font-bold">{item.split('؟')[0]}؟</span>
+                <span className="text-amber-500">{openFaq === index ? '−' : '+'}</span>
+              </button>
+              {openFaq === index && (
+                <p className="px-5 pb-5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item}</p>
+              )}
+            </section>
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+          {filteredBody.map((p, i) => (
+            <p key={i} className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              {p}
+            </p>
+          ))}
+        </div>
+      )}
+
+      {filteredBody.length === 0 && (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500">
+          موردی با این عبارت در این صفحه پیدا نشد.
+        </div>
+      )}
     </div>
   );
 };

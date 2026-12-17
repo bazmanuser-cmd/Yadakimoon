@@ -232,6 +232,27 @@ export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
     return cities.length > 0 ? cities.join('، ') : '—';
   }, [openRequests]);
 
+  const marketMetrics = useMemo(() => {
+    const cityCounts = new Map<string, number>();
+    const oemCounts = new Map<string, number>();
+    const now = Date.now();
+    const currentWeek = openRequests.filter((r) => r.createdAt >= now - 7 * 86400_000).length;
+    const previousWeek = openRequests.filter(
+      (r) => r.createdAt >= now - 14 * 86400_000 && r.createdAt < now - 7 * 86400_000,
+    ).length;
+    for (const request of openRequests) {
+      cityCounts.set(request.city, (cityCounts.get(request.city) || 0) + 1);
+      if (request.oemCode) {
+        oemCounts.set(request.oemCode, (oemCounts.get(request.oemCode) || 0) + 1);
+      }
+    }
+    const topCities = [...cityCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const topOems = [...oemCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const responseRate = openRequests.length > 0 ? (myOffers.length / openRequests.length) * 100 : 0;
+    const trend = previousWeek > 0 ? ((currentWeek - previousWeek) / previousWeek) * 100 : currentWeek > 0 ? 100 : 0;
+    return { topCities, topOems, responseRate, currentWeek, previousWeek, trend };
+  }, [openRequests, myOffers]);
+
   return (
     <div className="space-y-6">
       {activeTab === 'overview' && (
@@ -858,12 +879,12 @@ export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
         </div>
       )}
 
-      {(activeTab === 'sales_reports' || activeTab === 'market_analysis') && (
+      {activeTab === 'sales_reports' && (
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h1 className="text-lg font-bold flex items-center gap-2">
-              {activeTab === 'sales_reports' ? <BarChart3 className="w-5 h-5 text-amber-500" /> : <TrendingUp className="w-5 h-5 text-amber-500" />}
-              <span>{activeTab === 'sales_reports' ? 'گزارش‌های فروش و موجودی' : 'تحلیل تقاضای بازار قطعات'}</span>
+              <BarChart3 className="w-5 h-5 text-amber-500" />
+              <span>گزارش‌های فروش و موجودی</span>
             </h1>
             <button type="button" onClick={handleExportSalesReport} className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer">
               <Download className="w-4 h-4" />
@@ -885,6 +906,112 @@ export const LargeSellerDashboard: React.FC<LargeSellerDashboardProps> = ({
                 {inventory.reduce((sum, i) => sum + i.stockQty * (i.wholesalePrice ?? i.retailPrice), 0).toLocaleString('fa-IR')} تومان
               </p>
             </div>
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/70">
+                <tr>
+                  <th className="p-3 text-right">قطعه</th>
+                  <th className="p-3 text-right">SKU</th>
+                  <th className="p-3 text-right">موجودی</th>
+                  <th className="p-3 text-right">ارزش موجودی</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {inventory.map((item) => (
+                  <tr key={item.id}>
+                    <td className="p-3 font-semibold">{item.partName}</td>
+                    <td className="p-3 font-tech text-slate-500">{item.sku}</td>
+                    <td className="p-3 tabular-nums">{item.stockQty.toLocaleString('fa-IR')}</td>
+                    <td className="p-3 tabular-nums">
+                      {(item.stockQty * (item.wholesalePrice ?? item.retailPrice)).toLocaleString('fa-IR')} تومان
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'market_analysis' && (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-5">
+          <div>
+            <h1 className="text-lg font-bold flex items-center gap-2">
+              <TrendingUp className="w-5 h-5 text-amber-500" />
+              <span>تحلیل تقاضای بازار قطعات</span>
+            </h1>
+            <p className="text-xs text-slate-500 mt-1">
+              تحلیل این صفحه صرفاً از درخواست‌های خرید باز و داده‌های موجودی واقعی ساخته می‌شود.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+              <p className="text-slate-500">درخواست‌های باز بررسی‌شده</p>
+              <p className="text-xl font-extrabold mt-1 tabular-nums">{openRequests.length.toLocaleString('fa-IR')}</p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+              <p className="text-slate-500">قطعات پرتلاش</p>
+              <p className="text-sm font-bold mt-2">{topDemandedParts}</p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+              <p className="text-slate-500">شهرهای فعال تقاضا</p>
+              <p className="text-sm font-bold mt-2">{topRequestCities}</p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+              <p className="text-slate-500">نرخ پاسخ‌گویی پیشنهادها</p>
+              <p className="text-xl font-extrabold mt-1 tabular-nums">{marketMetrics.responseRate.toFixed(1)}٪</p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+              <p className="text-slate-500">روند تقاضای ۷ روزه</p>
+              <p className={`text-xl font-extrabold mt-1 tabular-nums ${marketMetrics.trend >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                {marketMetrics.trend >= 0 ? '+' : ''}{marketMetrics.trend.toFixed(1)}٪
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1">
+                این هفته {marketMetrics.currentWeek} · هفته قبل {marketMetrics.previousWeek}
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <section className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-3">
+              <h2 className="text-sm font-bold">تقاضاهای اخیر با کد فنی</h2>
+              {openRequests.filter((r) => r.oemCode).slice(0, 8).map((request) => (
+                <div key={request.id} className="flex items-center justify-between gap-3 text-xs border-b border-slate-100 dark:border-slate-800 pb-2">
+                  <div>
+                    <p className="font-semibold">{request.partName}</p>
+                    <p className="font-tech text-slate-500">{request.oemCode}</p>
+                  </div>
+                  <span className="text-slate-500">{request.city}</span>
+                </div>
+              ))}
+            </section>
+            <section className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-3">
+              <h2 className="text-sm font-bold">تقاضای تجمعی بر اساس شهر و OEM</h2>
+              {marketMetrics.topCities.map(([city, count]) => (
+                <div key={city} className="flex items-center justify-between gap-3 text-xs">
+                  <span>{city}</span>
+                  <span className="font-bold tabular-nums">{count.toLocaleString('fa-IR')} درخواست</span>
+                </div>
+              ))}
+              {marketMetrics.topOems.map(([oem, count]) => (
+                <div key={oem} className="flex items-center justify-between gap-3 text-xs">
+                  <span className="font-tech">{oem}</span>
+                  <span className="font-bold tabular-nums">{count.toLocaleString('fa-IR')} بار</span>
+                </div>
+              ))}
+            </section>
+            <section className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-3">
+              <h2 className="text-sm font-bold">موجودی قابل پاسخ به تقاضا</h2>
+              {inventory.filter((item) => item.stockQty > 0).slice(0, 8).map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-3 text-xs border-b border-slate-100 dark:border-slate-800 pb-2">
+                  <div>
+                    <p className="font-semibold">{item.partName}</p>
+                    <p className="font-tech text-slate-500">{item.oemCode || item.sku}</p>
+                  </div>
+                  <span className="font-bold tabular-nums">{item.stockQty.toLocaleString('fa-IR')} عدد</span>
+                </div>
+              ))}
+            </section>
           </div>
         </div>
       )}

@@ -21,7 +21,7 @@ import { AccountWorkspace } from '../../components/AccountWorkspace';
 import { PromotionalAdsPanel } from '../../components/PromotionalAdsPanel';
 import { AIAssistantPanel } from '../../modules/ai-assistant/AIAssistantPanel';
 import { formatRemainingTimeFa, getEffectiveListingStatus } from '../../modules/listings/expiry';
-import { matchRequestToListings } from '../../modules/matching/matcher';
+import { matchRequestToInventory, matchRequestToListings } from '../../modules/matching/matcher';
 import { ChatWorkspace } from '../../modules/messaging/ChatWorkspace';
 import { formatOfferStatusFa } from '../../utils/labels';
 import type {
@@ -161,8 +161,26 @@ export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
     return openRequests.map((req) => ({
       request: req,
       matches: matchRequestToListings(req, myListings, sellersMap),
+      inventoryMatches: matchRequestToInventory(req, inventory),
     }));
-  }, [openRequests, myListings, sellers]);
+  }, [openRequests, myListings, sellers, inventory]);
+
+  const visibleRequestMatches = useMemo(() => {
+    const normalizedQuery = buyerQuery.trim().toLocaleLowerCase('fa');
+    if (activeTab === 'leads') {
+      return requestMatches.filter(({ matches, inventoryMatches }) => matches.length > 0 || inventoryMatches.length > 0);
+    }
+    if (activeTab === 'find_buyers') {
+      if (!normalizedQuery) return [];
+      return requestMatches.filter(({ request }) =>
+        [request.partName, request.oemCode || '', request.city, request.deviceModel || '']
+          .join(' ')
+          .toLocaleLowerCase('fa')
+          .includes(normalizedQuery),
+      );
+    }
+    return requestMatches;
+  }, [activeTab, buyerQuery, requestMatches]);
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -502,13 +520,22 @@ export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
                     : 'درخواست‌های خرید مشتریان'}
               </span>
             </h1>
-            <input
-              type="search"
-              value={buyerQuery}
-              onChange={(e) => setBuyerQuery(e.target.value)}
-              placeholder="فیلتر بر اساس نام قطعه، کد OEM یا شهر..."
-              className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
-            />
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {activeTab === 'buyer_requests'
+                ? 'تمام درخواست‌های خرید باز، بدون اعمال فیلتر جست‌وجو.'
+                : activeTab === 'find_buyers'
+                  ? 'جست‌وجوی مستقیم خریداران بر اساس نام قطعه، کد OEM، مدل دستگاه یا شهر.'
+                  : 'فقط درخواست‌هایی که با آگهی‌های فعال یا موجودی فروشگاه شما تطبیق دارند.'}
+            </p>
+            {activeTab !== 'buyer_requests' && (
+              <input
+                type="search"
+                value={buyerQuery}
+                onChange={(e) => setBuyerQuery(e.target.value)}
+                placeholder={activeTab === 'find_buyers' ? 'نام قطعه، کد OEM، مدل یا شهر...' : 'فیلتر در سرنخ‌های تطبیق‌یافته...'}
+                className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+              />
+            )}
           </div>
 
           {offerFeedback && (
@@ -565,15 +592,16 @@ export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
           )}
 
           <div className="space-y-3">
-            {requestMatches
-              .filter(
-                ({ request }) =>
-                  !buyerQuery.trim() ||
-                  request.partName.includes(buyerQuery) ||
-                  request.city.includes(buyerQuery) ||
-                  (request.oemCode || '').toLowerCase().includes(buyerQuery.toLowerCase()),
-              )
-              .map(({ request, matches }) => (
+            {visibleRequestMatches.length === 0 ? (
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-6 text-center text-xs text-slate-500">
+                {activeTab === 'find_buyers'
+                  ? 'عبارت جست‌وجو را وارد کنید تا خریداران مرتبط نمایش داده شوند.'
+                  : activeTab === 'leads'
+                    ? 'در حال حاضر تقاضای فعالی با موجودی یا آگهی‌های شما تطبیق ندارد.'
+                    : 'درخواست خرید باز ثبت‌شده‌ای موجود نیست.'}
+              </div>
+            ) : (
+              visibleRequestMatches.map(({ request, matches, inventoryMatches }) => (
                 <div key={request.id} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <p className="text-sm font-bold">{request.partName}</p>
@@ -581,9 +609,10 @@ export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
                       خریدار: {request.buyerName} · {request.city} · تعداد {request.quantity.toLocaleString('fa-IR')} · کد{' '}
                       <span className="font-tech">{request.oemCode || '—'}</span>
                     </p>
-                    {matches[0] && (
+                    {(matches[0] || inventoryMatches[0]) && (
                       <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1">
-                        تطابق {matches[0].score.toLocaleString('fa-IR')}٪ ({matches[0].reasons.join('، ')})
+                        تطابق {(matches[0]?.score ?? inventoryMatches[0]?.score ?? 0).toLocaleString('fa-IR')}٪ (
+                        {(matches[0]?.reasons ?? inventoryMatches[0]?.reasons ?? []).join('، ')})
                       </p>
                     )}
                   </div>
@@ -595,7 +624,8 @@ export const SmallSellerDashboard: React.FC<SmallSellerDashboardProps> = ({
                     ارسال پیشنهاد
                   </button>
                 </div>
-              ))}
+              ))
+            )}
           </div>
         </div>
       )}
