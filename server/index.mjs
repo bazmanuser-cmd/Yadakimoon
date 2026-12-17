@@ -22,7 +22,7 @@ const UPLOAD_DIR = process.env.UPLOAD_DIR || '/var/www/yadakimoon/uploads';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || '';
 const GOOGLE_PROJECT_ID = process.env.GOOGLE_PROJECT_ID?.trim() || '';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim() || '';
-const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'models/gemini-3.5-flash-lite';
+const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'models/gemini-2.5-flash-lite';
 const SMTP_HOST = process.env.SMTP_HOST?.trim() || '';
 const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
 const SMTP_SECURE = process.env.SMTP_SECURE === 'true';
@@ -56,20 +56,33 @@ const DEFAULT_AGENT_SYSTEM_PROMPT = `
 
 async function generateGeminiText(prompt) {
   if (!aiClient) throw new Error('GEMINI_API_KEY is not configured');
-  let timer;
-  try {
-    return await Promise.race([
-      aiClient.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-      }),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Gemini request timed out')), 30_000);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
+  const fallbackModels = [
+    GEMINI_MODEL,
+    'models/gemini-2.5-flash-lite',
+    'models/gemini-2.0-flash-lite',
+  ].filter((model, index, models) => model && models.indexOf(model) === index);
+  let lastError;
+  for (const model of fallbackModels) {
+    let timer;
+    try {
+      return await Promise.race([
+        aiClient.models.generateContent({
+          model,
+          contents: prompt,
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Gemini request timed out')), 30_000);
+        }),
+      ]);
+    } catch (error) {
+      lastError = error;
+      const status = Number(error?.status || error?.code || 0);
+      if (status !== 403 && status !== 404) throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
+  throw lastError || new Error('Gemini model unavailable');
 }
 
 function geminiErrorMessage(error) {
@@ -1106,6 +1119,27 @@ app.get('/api/search/ddg', requireSession, async (req, res) => {
       }),
     ]);
     if (timeoutId) clearTimeout(timeoutId);
+    if (!response.ok || response.status === 202) {
+      const fallbackMessage =
+        response.status === 202
+          ? 'جست‌وجوی DuckDuckGo در حال پردازش است؛ از لینک مستقیم استفاده کنید.'
+          : 'جست‌وجوی وب در حال حاضر محدود شده است؛ از لینک مستقیم استفاده کنید.';
+      res.status(200).json({
+        results: [],
+        directSearchUrl,
+        disclaimer: fallbackMessage,
+      });
+      return;
+    }
+    const html = await response.text();
+    if (!html || html.length < 300) {
+      res.status(200).json({
+        results: [],
+        directSearchUrl,
+        disclaimer: 'پاسخ DuckDuckGo قابل پردازش نبود؛ از لینک مستقیم استفاده کنید.',
+      });
+      return;
+    }
     if (!response.ok) {
       res.status(502).json({
         error: 'جست‌وجوی وب در حال حاضر در دسترس نیست.',
@@ -1113,7 +1147,6 @@ app.get('/api/search/ddg', requireSession, async (req, res) => {
       });
       return;
     }
-    const html = await response.text();
     const results = [];
     const linkPattern = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
     for (const match of html.matchAll(linkPattern)) {
