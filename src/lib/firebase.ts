@@ -64,8 +64,9 @@ async function saveSession(
 export function onAuthStateChanged(callback: (user: LocalUser | null) => void): () => void {
   listeners.add(callback);
   const token = getToken();
+  const googleRedirectPending = localStorage.getItem(GOOGLE_REDIRECT_KEY) === '1';
   void (async () => {
-    if (token) {
+    if (token && !googleRedirectPending) {
       try {
         const payload = await request('/api/auth/me', {
           headers: { Authorization: `Bearer ${token}` },
@@ -123,6 +124,7 @@ export const loginWithEmail = async (email: string, password: string): Promise<L
 
 export async function signInWithGoogle(): Promise<void> {
   await setPersistence(googleAuth, browserLocalPersistence);
+  localStorage.removeItem(TOKEN_KEY);
   localStorage.setItem(GOOGLE_REDIRECT_KEY, '1');
   await signInWithRedirect(googleAuth, googleProvider);
 }

@@ -604,6 +604,23 @@ app.post('/api/auth/google', async (req, res) => {
        ON DUPLICATE KEY UPDATE display_name = VALUES(display_name), updated_at = VALUES(updated_at)`,
       [uid, email, displayName, Date.now(), Date.now()],
     );
+    const now = Date.now();
+    const defaultProfile = {
+      uid,
+      displayName: displayName || email.split('@')[0],
+      role: 'PRIVATE_CUSTOMER',
+      accountStatus: 'ACTIVE',
+      businessVerified: false,
+      ratingAvg: 0,
+      reviewCount: 0,
+      dealCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await pool.query(
+      `INSERT IGNORE INTO ym_users(id,data,created_at,updated_at) VALUES (?, ?, ?, ?)`,
+      [uid, JSON.stringify(defaultProfile), now, now],
+    );
     const token = await createSession(uid);
     res.json({ token, user: await getAuthUser(uid) });
   } catch {
