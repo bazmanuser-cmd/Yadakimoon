@@ -8,7 +8,6 @@ import { GoogleGenAI } from '@google/genai';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
-import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 
 dotenv.config();
 
@@ -17,11 +16,12 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+const googleProjectId = process.env.GOOGLE_PROJECT_ID?.trim() || '';
 
 // Initialize Firebase Admin solely for stateless ID token signature verification (no IAM required)
 const adminApp = getApps().length
   ? getApp()
-  : initializeApp({ projectId: firebaseConfig.projectId });
+  : initializeApp({ projectId: googleProjectId || undefined });
 const firebaseAdminAuth = getAuth(adminApp);
 
 // Initialize server-side Supabase client (for direct Ads & Media Storage)
@@ -387,7 +387,7 @@ async function startServer() {
         supabaseBucket: SUPABASE_BUCKET,
         aiEnabled: runtimeConfig.aiEnabled,
         ddgEnabled: runtimeConfig.ddgEnabled,
-        firebaseProject: firebaseConfig.projectId,
+        firebaseProject: googleProjectId,
       },
     });
   });

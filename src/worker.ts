@@ -1,6 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@supabase/supabase-js';
-import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 
 interface Fetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
@@ -15,6 +14,7 @@ export interface Env {
   ADMIN_USERNAME?: string;
   ADMIN_INITIAL_PASSWORD?: string;
   SESSION_SECRET?: string;
+  GOOGLE_PROJECT_ID?: string;
 }
 
 interface GoogleCertsCache {
@@ -85,7 +85,7 @@ async function getGoogleFirebasePublicKeys(): Promise<Record<string, CryptoKey>>
   return keys;
 }
 
-async function verifyFirebaseIdToken(token: string): Promise<Record<string, unknown> | null> {
+async function verifyFirebaseIdToken(token: string, projectId: string): Promise<Record<string, unknown> | null> {
   try {
     const parts = token.split('.');
     if (parts.length !== 3) return null;
@@ -102,7 +102,6 @@ async function verifyFirebaseIdToken(token: string): Promise<Record<string, unkn
       email_verified?: boolean;
     };
 
-    const projectId = firebaseConfig.projectId;
     const nowSec = Math.floor(Date.now() / 1000);
 
     if (payload.aud !== projectId) return null;
@@ -143,12 +142,12 @@ function sanitizeHttpUrl(rawUrl: string): string | null {
   }
 }
 
-async function requireAuth(request: Request): Promise<Record<string, unknown> | null> {
+async function requireAuth(request: Request, projectId: string): Promise<Record<string, unknown> | null> {
   const authHeader = request.headers.get('Authorization') || '';
   if (!authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) return null;
-  return verifyFirebaseIdToken(token);
+  return verifyFirebaseIdToken(token, projectId);
 }
 
 export default {
@@ -177,7 +176,7 @@ export default {
         services: {
           geminiConfigured: hasGemini,
           supabaseConfigured: hasSupabase,
-          firebaseProject: firebaseConfig.projectId,
+          firebaseProject: env.GOOGLE_PROJECT_ID?.trim() || '',
         },
       });
     }
@@ -186,7 +185,7 @@ export default {
       if (request.method !== 'POST') {
         return jsonResponse({ error: 'Method Not Allowed' }, 405);
       }
-      const user = await requireAuth(request);
+      const user = await requireAuth(request, env.GOOGLE_PROJECT_ID?.trim() || '');
       if (!user) {
         return jsonResponse({ error: 'توکن احراز هویت معتبر نیست یا منقضی شده است.' }, 401);
       }
@@ -203,7 +202,7 @@ export default {
         return jsonResponse({ error: 'فقط درخواست POST برای این مسیر مجاز است.' }, 405);
       }
 
-      const user = await requireAuth(request);
+      const user = await requireAuth(request, env.GOOGLE_PROJECT_ID?.trim() || '');
       if (!user) {
         return jsonResponse({ error: 'برای استفاده از دستیار هوشمند ابتدا وارد حساب کاربری شوید.' }, 401);
       }
@@ -321,7 +320,7 @@ export default {
     }
 
     if (url.pathname === '/api/media/status') {
-      const user = await requireAuth(request);
+      const user = await requireAuth(request, env.GOOGLE_PROJECT_ID?.trim() || '');
       if (!user) return jsonResponse({ error: 'احراز هویت الزامی است.' }, 401);
       const bucket = (env.SUPABASE_STORAGE_BUCKET?.trim() || 'yadakimoon-media').replace(/[^a-zA-Z0-9._-]/g, '');
       const configured = Boolean(env.SUPABASE_URL?.trim() && env.SUPABASE_SERVICE_ROLE_KEY?.trim());
@@ -329,7 +328,7 @@ export default {
     }
 
     if (url.pathname === '/api/ads' && request.method === 'GET') {
-      const user = await requireAuth(request);
+      const user = await requireAuth(request, env.GOOGLE_PROJECT_ID?.trim() || '');
       if (!user) return jsonResponse({ error: 'احراز هویت الزامی است.' }, 401);
       const sbUrl = env.SUPABASE_URL?.trim();
       const sbKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim();

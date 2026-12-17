@@ -7,9 +7,14 @@ import {
   setPersistence,
   signInWithRedirect,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 
-const googleApp = initializeApp(firebaseConfig);
+const googleApp = initializeApp({
+  apiKey: import.meta.env.VITE_GOOGLE_API_KEY,
+  authDomain: import.meta.env.VITE_GOOGLE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_GOOGLE_PROJECT_ID,
+  appId: import.meta.env.VITE_GOOGLE_APP_ID,
+  messagingSenderId: import.meta.env.VITE_GOOGLE_MESSAGING_SENDER_ID,
+});
 const googleAuth = getAuth(googleApp);
 const googleProvider = new GoogleAuthProvider();
 void setPersistence(googleAuth, browserLocalPersistence).catch(() => {});
