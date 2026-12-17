@@ -7,6 +7,9 @@ import express from 'express';
 import mysql from 'mysql2/promise';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI } from '@google/genai';
+import { ProxyAgent, fetch as undiciFetch } from 'undici';
+import { SocksProxyAgent } from 'socks-proxy-agent';
+import nodeFetch from 'node-fetch';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
@@ -23,6 +26,12 @@ const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || '';
 const GOOGLE_PROJECT_ID = process.env.GOOGLE_PROJECT_ID?.trim() || '';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim() || '';
 const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'models/gemini-2.5-flash-lite';
+const GEMINI_PROXY_URL =
+  process.env.GEMINI_PROXY_URL?.trim() ||
+  process.env.HTTPS_PROXY?.trim() ||
+  process.env.HTTP_PROXY?.trim() ||
+  process.env.ALL_PROXY?.trim() ||
+  '';
 const SMTP_HOST = process.env.SMTP_HOST?.trim() || '';
 const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
 const SMTP_SECURE = process.env.SMTP_SECURE === 'true';
@@ -35,7 +44,31 @@ const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD?.trim() || '';
 
 if (!DB_NAME) throw new Error('DB_NAME is invalid.');
 
-const aiClient = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
+function createGeminiFetch(proxyUrl) {
+  if (!proxyUrl) return undefined;
+  const parsed = new URL(proxyUrl);
+  if (!['http:', 'https:', 'socks:', 'socks5:', 'socks5h:'].includes(parsed.protocol)) {
+    throw new Error('GEMINI_PROXY_URL uses an unsupported protocol.');
+  }
+  if (parsed.protocol.startsWith('socks')) {
+    const agent = new SocksProxyAgent(proxyUrl);
+    return (input, init) => nodeFetch(input, { ...init, agent });
+  }
+  const dispatcher = new ProxyAgent(proxyUrl);
+  return (input, init) => undiciFetch(input, { ...init, dispatcher });
+}
+
+const geminiProxyFetch = createGeminiFetch(GEMINI_PROXY_URL);
+const aiClient = GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: GEMINI_API_KEY,
+      httpOptions: geminiProxyFetch
+        ? {
+            fetch: geminiProxyFetch,
+          }
+        : undefined,
+    })
+  : null;
 
 const DEFAULT_AGENT_SYSTEM_PROMPT = `
 تو دستیار عامل هوشمند رسمی پلتفرم یدکیمون هستی؛ یک مشاور تخصصی فارسی‌زبان برای خرید، فروش، مدیریت آگهی، جست‌وجوی قطعات و راهنمایی کاربران.
@@ -81,11 +114,28 @@ async function generateGeminiText(prompt) {
     } finally {
       if (timer) clearTimeout(timer);
     }
+
+    function proxyErrorMessage(error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/proxy|socks|tunnel|ECONNREFUSED|ENOTFOUND|ETIMEDOUT/i.test(message)) {
+        return 'اتصال به پروکسی Gemini ناموفق بود. GEMINI_PROXY_URL و دسترسی خروجی را بررسی کنید.';
+      }
+
+      function geminiProxyStatus() {
+        return {
+          configured: Boolean(GEMINI_PROXY_URL),
+          protocol: GEMINI_PROXY_URL ? new URL(GEMINI_PROXY_URL).protocol : null,
+        };
+      }
+      return '';
+    }
   }
   throw lastError || new Error('Gemini model unavailable');
 }
 
 function geminiErrorMessage(error) {
+  const proxyMessage = proxyErrorMessage(error);
+  if (proxyMessage) return proxyMessage;
   const status = Number(error?.status || error?.code || 0);
   if (status === 403) {
     return 'کلید Gemini مجاز به مدل یا API فعلی نیست. GEMINI_API_KEY و GEMINI_MODEL را در .env بررسی کنید.';
@@ -621,6 +671,7 @@ app.get('/api/health', async (_req, res) => {
       mysqlConfigured: true,
       mediaConfigured: true,
       geminiConfigured: Boolean(aiClient),
+      geminiProxy: geminiProxyStatus(),
       googleAuthConfigured: Boolean(GOOGLE_CLIENT_ID),
     },
   });

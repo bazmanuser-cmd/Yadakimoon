@@ -8,6 +8,7 @@
     "build": "vite build",
     "start": "node server/index.mjs",
     "preview": "vite preview",
+    "test:gemini-proxy": "node scripts/test-gemini-proxy.mjs",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
@@ -25,9 +26,12 @@
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "mysql2": "^3.15.3",
+    "node-fetch": "^3.3.2",
     "nodemailer": "^10.6.7",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "socks-proxy-agent": "^10.1.0",
+    "undici": "^8.14.1",
     "vite": "^8.3.0",
     "vite-plugin-pwa": "^2.0.0"
   },
