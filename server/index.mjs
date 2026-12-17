@@ -115,22 +115,23 @@ async function generateGeminiText(prompt) {
       if (timer) clearTimeout(timer);
     }
 
-    function proxyErrorMessage(error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (/proxy|socks|tunnel|ECONNREFUSED|ENOTFOUND|ETIMEDOUT/i.test(message)) {
-        return 'اتصال به پروکسی Gemini ناموفق بود. GEMINI_PROXY_URL و دسترسی خروجی را بررسی کنید.';
-      }
-
-      function geminiProxyStatus() {
-        return {
-          configured: Boolean(GEMINI_PROXY_URL),
-          protocol: GEMINI_PROXY_URL ? new URL(GEMINI_PROXY_URL).protocol : null,
-        };
-      }
-      return '';
-    }
   }
   throw lastError || new Error('Gemini model unavailable');
+}
+
+function proxyErrorMessage(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/proxy|socks|tunnel|ECONNREFUSED|ENOTFOUND|ETIMEDOUT/i.test(message)) {
+    return 'اتصال به پروکسی Gemini ناموفق بود. GEMINI_PROXY_URL و دسترسی خروجی را بررسی کنید.';
+  }
+  return '';
+}
+
+function geminiProxyStatus() {
+  return {
+    configured: Boolean(GEMINI_PROXY_URL),
+    protocol: GEMINI_PROXY_URL ? new URL(GEMINI_PROXY_URL).protocol : null,
+  };
 }
 
 function geminiErrorMessage(error) {
